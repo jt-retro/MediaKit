@@ -4,11 +4,12 @@
 *.exe
 **/*.rs.bk
 
-# Local user config & downloaded portable FFmpeg
+# Local user config & downloaded tools
 config.json
 bin/
 ffmpeg.exe
 ffprobe.exe
+yt-dlp.exe
 
 # OS / Editor
 .DS_Store

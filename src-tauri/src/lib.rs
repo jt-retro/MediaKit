@@ -26,9 +26,29 @@ struct AppConfigState {
     default_output_dir: PathBuf,
     output_dir: Mutex<PathBuf>,
     use_gpu: Mutex<bool>,
+    theme: Mutex<String>,
     gpu_encoder: Mutex<Option<String>>,
     active_job: ActiveJobTracker,
     active_recorder: tokio::sync::Mutex<Option<ActiveRecorder>>,
+}
+
+fn theme_accent_rgb(theme: &str) -> (u8, u8, u8) {
+    match theme {
+        "obsidian-blue" => (47, 129, 247),
+        "warm-terracotta" => (217, 119, 87),
+        "graphite-emerald" => (30, 166, 104),
+        "slate-crimson" => (229, 72, 77),
+        "classic-blurple" => (88, 101, 242),
+        _ => (232, 108, 44), // carbon-amber
+    }
+}
+
+fn sanitize_theme(theme: &str) -> String {
+    match theme {
+        "carbon-amber" | "obsidian-blue" | "warm-terracotta" | "graphite-emerald"
+        | "slate-crimson" | "classic-blurple" => theme.to_string(),
+        _ => "carbon-amber".to_string(),
+    }
 }
 
 impl AppConfigState {
@@ -57,6 +77,15 @@ impl AppConfigState {
             .and_then(|v| v.get("use_gpu").and_then(|x| x.as_bool()))
             .unwrap_or(true);
 
+        let theme = cfg_val
+            .as_ref()
+            .and_then(|v| v.get("theme").and_then(|x| x.as_str()))
+            .map(sanitize_theme)
+            .unwrap_or_else(|| "carbon-amber".to_string());
+
+        let (r, g, b) = theme_accent_rgb(&theme);
+        overlay::set_overlay_accent(r, g, b);
+
         let output_dir = match saved {
             Some(p) if fs::create_dir_all(&p).is_ok() => p,
             _ => {
@@ -71,6 +100,7 @@ impl AppConfigState {
             default_output_dir,
             output_dir: Mutex::new(output_dir),
             use_gpu: Mutex::new(use_gpu),
+            theme: Mutex::new(theme),
             gpu_encoder: Mutex::new(None),
             active_job: ActiveJobTracker::default(),
             active_recorder: tokio::sync::Mutex::new(None),
@@ -80,9 +110,11 @@ impl AppConfigState {
     fn save_config(&self) {
         let out = self.get_output_dir();
         let gpu = *self.use_gpu.lock().unwrap();
+        let theme = self.theme.lock().unwrap().clone();
         let cfg = json!({
             "output_dir": out.to_string_lossy(),
             "use_gpu": gpu,
+            "theme": theme,
         });
         if let Ok(j) = serde_json::to_string_pretty(&cfg) {
             let _ = fs::write(self.config_dir.join("config.json"), j);
@@ -135,6 +167,7 @@ struct ConfigSummary {
     output_dir: String,
     default_output_dir: String,
     use_gpu: bool,
+    theme: String,
 }
 
 #[tauri::command]
@@ -164,7 +197,18 @@ async fn get_app_config(state: State<'_, AppConfigState>) -> Result<ConfigSummar
         output_dir: state.get_output_dir().to_string_lossy().to_string(),
         default_output_dir: state.default_output_dir.to_string_lossy().to_string(),
         use_gpu: *state.use_gpu.lock().unwrap(),
+        theme: state.theme.lock().unwrap().clone(),
     })
+}
+
+#[tauri::command]
+fn set_theme(state: State<'_, AppConfigState>, theme: String) -> String {
+    let clean = sanitize_theme(&theme);
+    *state.theme.lock().unwrap() = clean.clone();
+    let (r, g, b) = theme_accent_rgb(&clean);
+    overlay::set_overlay_accent(r, g, b);
+    state.save_config();
+    clean
 }
 
 #[tauri::command]
@@ -598,11 +642,33 @@ async fn copy_canvas_image(data_b64: String) -> Result<bool, String> {
     Ok(ok)
 }
 
+fn cleanup_old_temp_previews() {
+    std::thread::spawn(|| {
+        let dir = std::env::temp_dir();
+        let Ok(entries) = fs::read_dir(dir) else { return; };
+        let cutoff = std::time::Duration::from_secs(24 * 60 * 60);
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("mediakit_gifprev_") || s.starts_with("mediakit_concat_") {
+                if let Ok(meta) = entry.metadata() {
+                    if let Ok(modified) = meta.modified() {
+                        if modified.elapsed().map(|e| e > cutoff).unwrap_or(false) {
+                            let _ = fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 pub fn run() {
     let Some(_single) = win_native::acquire_single_instance() else {
         return;
     };
 
+    cleanup_old_temp_previews();
     let config = AppConfigState::new();
 
     tauri::Builder::default()
@@ -610,6 +676,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_app_config,
             set_use_gpu,
+            set_theme,
             download_ffmpeg,
             download_ytdlp,
             cancel_active_job,

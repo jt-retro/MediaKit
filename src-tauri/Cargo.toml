@@ -1,7 +1,7 @@
 [package]
 name = "mediakit"
 version = "1.0.0"
-description = "MediaKit — All-in-one local GIF Maker, Video/Audio Trimmer, Discord Fit Compressor, Photo Editor, Collage Maker & File Converter"
+description = "MediaKit — Fast all-in-one local media studio for Windows"
 authors = ["MediaKit"]
 edition = "2021"
 

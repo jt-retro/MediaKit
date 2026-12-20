@@ -247,7 +247,22 @@ struct SharedOverlay {
 
 static OVERLAY_STATE: OnceLock<Mutex<Option<Arc<Mutex<SharedOverlay>>>>> = OnceLock::new();
 static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
+static OVERLAY_ACCENT: OnceLock<Mutex<(u8, u8, u8)>> = OnceLock::new();
 static CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
+
+fn accent_slot() -> &'static Mutex<(u8, u8, u8)> {
+    OVERLAY_ACCENT.get_or_init(|| Mutex::new((232, 108, 44)))
+}
+
+pub fn set_overlay_accent(r: u8, g: u8, b: u8) {
+    *accent_slot().lock().unwrap() = (r, g, b);
+    let raw = OVERLAY_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(raw as *mut _), WM_OVERLAY_SYNC, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 
 fn state_slot() -> &'static Mutex<Option<Arc<Mutex<SharedOverlay>>>> {
     OVERLAY_STATE.get_or_init(|| Mutex::new(None))
@@ -317,8 +332,9 @@ unsafe fn paint_overlay(hwnd: HWND, s: &SharedOverlay) {
     FillRect(hdc, &outer_rect, dark_br);
     let _ = DeleteObject(dark_br);
 
+    let (ar, ag, ab) = *accent_slot().lock().unwrap();
     let accent = match s.state {
-        OverlayRecState::Idle => rgb(88, 101, 242),
+        OverlayRecState::Idle => rgb(ar, ag, ab),
         OverlayRecState::Recording => rgb(218, 55, 60),
         OverlayRecState::Paused => rgb(240, 178, 50),
     };
@@ -365,7 +381,7 @@ unsafe fn paint_overlay(hwnd: HWND, s: &SharedOverlay) {
 
     // Status dot on left of toolbar
     let dot_col = match s.state {
-        OverlayRecState::Idle => rgb(142, 161, 255),
+        OverlayRecState::Idle => rgb(ar, ag, ab),
         OverlayRecState::Recording => rgb(218, 55, 60),
         OverlayRecState::Paused => rgb(240, 178, 50),
     };

@@ -156,9 +156,26 @@
     $("dlSetupBanner").style.display = ytReady ? "none" : "flex";
   }
 
+  function themeBrandHex() {
+    return getComputedStyle(document.documentElement).getPropertyValue("--brand").trim() || "#e86c2c";
+  }
+  function themeBrandTint() {
+    return getComputedStyle(document.documentElement).getPropertyValue("--brand-tint").trim() || "rgba(232, 108, 44, 0.18)";
+  }
+  function applyTheme(theme) {
+    const t = theme || "carbon-amber";
+    if (t === "carbon-amber") document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", t);
+    if ($("selTheme")) $("selTheme").value = t;
+    if (typeof drawWaveform === "function" && audPath) drawWaveform();
+    if (typeof renderCollage === "function" && colImgs && colImgs.length) renderCollage();
+    if (typeof renderPhoto === "function" && phBaseCanvas) renderPhoto();
+  }
+
   async function refreshConfig() {
     try {
       const cfg = await invoke("get_app_config");
+      applyTheme(cfg.theme || "carbon-amber");
       updateFfUI(cfg.ffmpeg);
       updateYtUI(cfg.ytdlp);
       if (Array.isArray(cfg.monitors)) populateMonitors(cfg.monitors);
@@ -167,6 +184,12 @@
       $("outDirPath").title = cfg.output_dir;
     } catch {}
   }
+
+  $("selTheme").onchange = async () => {
+    const val = $("selTheme").value;
+    applyTheme(val);
+    try { await invoke("set_theme", { theme: val }); } catch {}
+  };
 
   $("chkUseGpu").onchange = async () => {
     const on = $("chkUseGpu").checked;
@@ -994,7 +1017,7 @@
     const dur = audTl.state.duration || 1;
     const x1 = (audTl.state.start / dur) * w;
     const x2 = (audTl.state.end / dur) * w;
-    ctx.fillStyle = "rgba(88, 101, 242, 0.18)";
+    ctx.fillStyle = themeBrandTint();
     ctx.fillRect(x1, 0, Math.max(0, x2 - x1), h);
 
     // Center zero line
@@ -1003,12 +1026,13 @@
 
     const bars = audPeaks.length || 180;
     const bw = w / bars;
+    const activeCol = themeBrandHex();
     for (let i = 0; i < bars; i++) {
       const amp = audPeaks.length ? audPeaks[i] : (0.18 + 0.52 * Math.abs(Math.sin(i * 0.27) * Math.cos(i * 0.11)));
       const bh = Math.max(4, amp * (h * 0.86));
       const x = i * bw;
       const inside = x >= x1 && x <= x2;
-      ctx.fillStyle = inside ? "#5865f2" : "#4e5058";
+      ctx.fillStyle = inside ? activeCol : "#4e5058";
       ctx.fillRect(x + 0.8, (h - bh) / 2, Math.max(1.4, bw - 1.6), bh);
     }
     const px = ((audEl.currentTime || 0) / dur) * w;
@@ -1274,7 +1298,7 @@
     ft.boxH = Math.max(32, fs * 1.25);
     if (drawGuide) {
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = "#5865f2";
+      ctx.strokeStyle = themeBrandHex();
       ctx.lineWidth = 2;
       ctx.setLineDash([6, 4]);
       ctx.strokeRect(ft.x - ft.boxW / 2, ft.y - ft.boxH / 2, ft.boxW, ft.boxH);
@@ -1302,7 +1326,7 @@
 
   const phCrop = bindCropBox($("phCropOverlay"), $("phCropBox"));
 
-  // ---- Photoshop-style Indexed Color Quantizer (Median-Cut + Forced + Floyd-Steinberg / Bayer 4x4) ----
+  // ---- Indexed Color Quantizer (Median-Cut + Forced + Floyd-Steinberg / Bayer 4x4) ----
   const BAYER_4X4 = [
     [0, 8, 2, 10],
     [12, 4, 14, 6],
@@ -2357,7 +2381,7 @@
       if (!forExport && idx === colSelIdx && colImgs[idx]) {
         colCtx.save();
         roundedRectPath(colCtx, x + 3, y + 3, w - 6, h - 6, Math.max(0, rad - 2));
-        colCtx.strokeStyle = "#5865f2";
+        colCtx.strokeStyle = themeBrandHex();
         colCtx.lineWidth = 6;
         colCtx.stroke();
         colCtx.restore();
