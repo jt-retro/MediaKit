@@ -89,11 +89,23 @@ pub struct ScreenRecordReq {
     pub fps: u32,
 }
 
+struct ActiveSegment {
+    child: tokio::process::Child,
+    stdin: Option<tokio::process::ChildStdin>,
+    path: PathBuf,
+}
+
 pub struct ActiveRecorder {
-    pub child: tokio::process::Child,
-    pub stdin: Option<tokio::process::ChildStdin>,
-    pub output_path: PathBuf,
-    pub started_at: Instant,
+    ffmpeg_path: String,
+    gpu_enc: String,
+    req: ScreenRecordReq,
+    temp_dir: PathBuf,
+    final_output_path: PathBuf,
+    segments: Vec<PathBuf>,
+    current: Option<ActiveSegment>,
+    accumulated_secs: f64,
+    segment_started_at: Option<Instant>,
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1868,21 +1880,91 @@ where
     })
 }
 
-pub async fn start_screen_record(
-    bin_dir: &Path,
-    out_dir: &Path,
-    gpu_enc: &str,
-    req: ScreenRecordReq,
-) -> Result<ActiveRecorder, String> {
+pub async fn prepare_gif_preview(bin_dir: &Path, input_path: &str) -> Result<String, String> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
     let st = locate_ffmpeg(bin_dir);
     if !st.ready {
         return Err("Video engine is not installed yet".to_string());
     }
+    let p = Path::new(input_path);
+    if !p.is_file() {
+        return Err("File not found".to_string());
+    }
+    let meta = fs::metadata(p).map_err(|e| e.to_string())?;
+    let mut h = DefaultHasher::new();
+    input_path.hash(&mut h);
+    meta.len().hash(&mut h);
+    if let Ok(mod_t) = meta.modified() {
+        if let Ok(dur) = mod_t.duration_since(std::time::UNIX_EPOCH) {
+            dur.as_secs().hash(&mut h);
+        }
+    }
+    let hash = h.finish();
+    let out_path = std::env::temp_dir().join(format!("mediakit_gifprev_{hash:x}.mp4"));
+    if out_path.is_file() && fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0) > 1024 {
+        return Ok(out_path.to_string_lossy().to_string());
+    }
+
+    let tmp_path = std::env::temp_dir().join(format!("mediakit_gifprev_{hash:x}_tmp.mp4"));
+    let _ = fs::remove_file(&tmp_path);
+
+    let args: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        input_path.to_string(),
+        "-vf".into(),
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "ultrafast".into(),
+        "-crf".into(),
+        "22".into(),
+        "-threads".into(),
+        "0".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        tmp_path.to_string_lossy().to_string(),
+    ];
+
+    let out = Command::new(&st.ffmpeg_path)
+        .args(&args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| format!("Failed preparing preview: {e}"))?;
+
+    if !out.status.success() || !tmp_path.is_file() {
+        let _ = fs::remove_file(&tmp_path);
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "Could not build GIF preview".to_string()
+        } else {
+            err
+        });
+    }
+    let _ = fs::rename(&tmp_path, &out_path);
+    Ok(out_path.to_string_lossy().to_string())
+}
+
+async fn spawn_record_segment(
+    ffmpeg_path: &str,
+    gpu_enc: &str,
+    req: &ScreenRecordReq,
+    seg_path: &Path,
+) -> Result<ActiveSegment, String> {
     let w = (req.width.max(64) / 2) * 2;
     let h = (req.height.max(64) / 2) * 2;
     let fps = req.fps.clamp(5, 60);
-    let stem = format!("Recording_{}", chrono::Local::now().format("%Y%m%d_%H%M%S"));
-    let out_path = unique_output_path(out_dir, &stem, "", "mp4");
 
     let mut args: Vec<String> = vec![
         "-y".into(),
@@ -1949,10 +2031,10 @@ pub async fn start_screen_record(
     args.extend([
         "-movflags".into(),
         "+faststart".into(),
-        out_path.to_string_lossy().to_string(),
+        seg_path.to_string_lossy().to_string(),
     ]);
 
-    let mut child = Command::new(&st.ffmpeg_path)
+    let mut child = Command::new(ffmpeg_path)
         .args(&args)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
@@ -1969,7 +2051,7 @@ pub async fn start_screen_record(
         let err = out
             .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
             .unwrap_or_default();
-        let _ = fs::remove_file(&out_path);
+        let _ = fs::remove_file(seg_path);
         return Err(if err.is_empty() {
             "Could not capture the selected screen region".to_string()
         } else {
@@ -1977,48 +2059,186 @@ pub async fn start_screen_record(
         });
     }
 
-    Ok(ActiveRecorder {
+    Ok(ActiveSegment {
         child,
         stdin,
-        output_path: out_path,
-        started_at: Instant::now(),
+        path: seg_path.to_path_buf(),
     })
 }
 
-pub async fn stop_screen_record(mut rec: ActiveRecorder) -> Result<ExportResult, String> {
-    let elapsed = rec.started_at.elapsed().as_secs_f64();
-    if let Some(mut stdin) = rec.stdin.take() {
+async fn finalize_record_segment(mut seg: ActiveSegment) -> Option<PathBuf> {
+    if let Some(mut stdin) = seg.stdin.take() {
         let _ = stdin.write_all(b"q\n").await;
         let _ = stdin.flush().await;
         drop(stdin);
     }
-
-    let waited = tokio::time::timeout(Duration::from_secs(8), rec.child.wait()).await;
+    let waited = tokio::time::timeout(Duration::from_secs(8), seg.child.wait()).await;
     if waited.is_err() {
-        let _ = rec.child.kill().await;
-        let _ = rec.child.wait().await;
+        let _ = seg.child.kill().await;
+        let _ = seg.child.wait().await;
+    }
+    if seg.path.is_file() && fs::metadata(&seg.path).map(|m| m.len()).unwrap_or(0) > 0 {
+        Some(seg.path)
+    } else {
+        let _ = fs::remove_file(&seg.path);
+        None
+    }
+}
+
+pub async fn start_screen_record(
+    bin_dir: &Path,
+    out_dir: &Path,
+    gpu_enc: &str,
+    req: ScreenRecordReq,
+) -> Result<ActiveRecorder, String> {
+    let st = locate_ffmpeg(bin_dir);
+    if !st.ready {
+        return Err("Video engine is not installed yet".to_string());
+    }
+    let stem = format!("Recording_{}", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+    let final_output_path = unique_output_path(out_dir, &stem, "", "mp4");
+    let temp_dir = std::env::temp_dir().join(format!(
+        "mediakit_rec_{}",
+        chrono::Local::now().timestamp_millis()
+    ));
+    fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+
+    let seg0 = temp_dir.join("seg_000.mp4");
+    let current = match spawn_record_segment(&st.ffmpeg_path, gpu_enc, &req, &seg0).await {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Err(e);
+        }
+    };
+
+    Ok(ActiveRecorder {
+        ffmpeg_path: st.ffmpeg_path,
+        gpu_enc: gpu_enc.to_string(),
+        req,
+        temp_dir,
+        final_output_path,
+        segments: Vec::new(),
+        current: Some(current),
+        accumulated_secs: 0.0,
+        segment_started_at: Some(Instant::now()),
+        paused: false,
+    })
+}
+
+pub async fn pause_screen_record(rec: &mut ActiveRecorder) -> Result<f64, String> {
+    if rec.paused {
+        return Ok(rec.accumulated_secs);
+    }
+    if let Some(started) = rec.segment_started_at.take() {
+        rec.accumulated_secs += started.elapsed().as_secs_f64();
+    }
+    if let Some(seg) = rec.current.take() {
+        if let Some(p) = finalize_record_segment(seg).await {
+            rec.segments.push(p);
+        }
+    }
+    rec.paused = true;
+    Ok(rec.accumulated_secs)
+}
+
+pub async fn resume_screen_record(rec: &mut ActiveRecorder) -> Result<f64, String> {
+    if !rec.paused {
+        return Ok(rec.accumulated_secs);
+    }
+    let next_idx = rec.segments.len();
+    let seg_path = rec.temp_dir.join(format!("seg_{next_idx:03}.mp4"));
+    let seg = spawn_record_segment(&rec.ffmpeg_path, &rec.gpu_enc, &rec.req, &seg_path).await?;
+    rec.current = Some(seg);
+    rec.segment_started_at = Some(Instant::now());
+    rec.paused = false;
+    Ok(rec.accumulated_secs)
+}
+
+pub async fn stop_screen_record(mut rec: ActiveRecorder) -> Result<ExportResult, String> {
+    if let Some(started) = rec.segment_started_at.take() {
+        rec.accumulated_secs += started.elapsed().as_secs_f64();
+    }
+    if let Some(seg) = rec.current.take() {
+        if let Some(p) = finalize_record_segment(seg).await {
+            rec.segments.push(p);
+        }
     }
 
-    if !rec.output_path.is_file() {
+    if rec.segments.is_empty() {
+        let _ = fs::remove_dir_all(&rec.temp_dir);
+        return Err("Recording was empty".to_string());
+    }
+
+    if rec.segments.len() == 1 {
+        let src = &rec.segments[0];
+        if fs::rename(src, &rec.final_output_path).is_err() {
+            fs::copy(src, &rec.final_output_path)
+                .map_err(|e| format!("Failed saving recording: {e}"))?;
+        }
+    } else {
+        let list_path = rec.temp_dir.join("concat.txt");
+        let mut txt = String::new();
+        for p in &rec.segments {
+            let esc = p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+            txt.push_str(&format!("file '{esc}'\n"));
+        }
+        fs::write(&list_path, &txt).map_err(|e| e.to_string())?;
+        let out = Command::new(&rec.ffmpeg_path)
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                &list_path.to_string_lossy(),
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                &rec.final_output_path.to_string_lossy(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .await
+            .map_err(|e| format!("Failed combining segments: {e}"))?;
+        if !out.status.success() {
+            let _ = fs::remove_dir_all(&rec.temp_dir);
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "Failed stitching recording segments".to_string()
+            } else {
+                err
+            });
+        }
+    }
+
+    let _ = fs::remove_dir_all(&rec.temp_dir);
+
+    if !rec.final_output_path.is_file() {
         return Err("Recording file was not saved".to_string());
     }
-    let out_size = fs::metadata(&rec.output_path).map(|m| m.len()).unwrap_or(0);
+    let out_size = fs::metadata(&rec.final_output_path).map(|m| m.len()).unwrap_or(0);
     if out_size == 0 {
-        let _ = fs::remove_file(&rec.output_path);
+        let _ = fs::remove_file(&rec.final_output_path);
         return Err("Recording was empty".to_string());
     }
     Ok(ExportResult {
         ok: true,
         filename: rec
-            .output_path
+            .final_output_path
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("Recording.mp4")
             .to_string(),
-        output_path: rec.output_path.to_string_lossy().to_string(),
+        output_path: rec.final_output_path.to_string_lossy().to_string(),
         size: out_size,
         original_size: 0,
-        message: format!("Recorded {:.1}s video", elapsed),
+        message: format!("Recorded {:.1}s video", rec.accumulated_secs),
     })
 }
 

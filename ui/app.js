@@ -120,6 +120,9 @@
 
   // ==================== NAVIGATION & CONFIG ====================
   function switchTool(tool) {
+    if (activeTool === "record" && tool !== "record" && !recActive && recOverlayOpen) {
+      closeRecOverlay();
+    }
     activeTool = tool;
     document.querySelectorAll("#navList .nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tool === tool));
     document.querySelectorAll(".tool-page").forEach((p) => p.classList.toggle("active", p.id === "page-" + tool));
@@ -640,13 +643,13 @@
   };
 
   // ==================== 2. GIF MAKER ====================
-  let gifMode = "video", gifVidPath = "", gifVidInfo = null, gifWidth = 480, gifImgs = [], gifIsGifInput = false;
+  let gifMode = "video", gifVidPath = "", gifVidInfo = null, gifWidth = 480, gifImgs = [], gifLoadTok = 0;
   const gifVid = $("gifVideo");
-  const gifSrcImg = $("gifSrcImg");
   const gifTl = bindTimeline({
     track: $("gifTrack"), ruler: $("gifRuler"), range: $("gifRange"), playhead: $("gifPlayhead"),
-    handleIn: $("gifHandleIn"), handleOut: $("gifHandleOut"), media: gifVid,
+    handleIn: $("gifHandleIn"), handleOut: $("gifHandleOut"), media: gifVid, loopChk: $("chkGifLoop"),
     onChange(s, playheadOnly) {
+      $("gifTimeCur").textContent = fmtTime(gifVid.currentTime);
       if (!playheadOnly) {
         if (document.activeElement !== $("gifInNum")) $("gifInNum").value = s.start.toFixed(2);
         if (document.activeElement !== $("gifOutNum")) $("gifOutNum").value = s.end.toFixed(2);
@@ -674,54 +677,39 @@
 
   let gifPendingRange = null;
   async function loadGifVideo(path, s = null, e = null) {
+    const tok = ++gifLoadTok;
     gifVidPath = path;
-    gifIsGifInput = isGifPath(path);
+    const isGif = isGifPath(path);
     gifPendingRange = (s !== null && e !== null) ? [s, e] : null;
     setGifMode("video");
+    $("btnGifExport").textContent = isGif ? "Optimize / Export GIF" : "Create GIF";
     loadFilmstrip($("gifFilmstrip"), path);
 
-    if (gifIsGifInput) {
+    let playPath = path;
+    if (isGif) {
       gifVid.pause();
-      gifVid.removeAttribute("src");
-      gifVid.style.display = "none";
-      gifSrcImg.style.display = "block";
-      gifSrcImg.src = convertFileSrc(path) + "?t=" + Date.now();
-      $("btnGifPlay").style.display = "none";
-      $("btnGifSetIn").style.display = "none";
-      $("btnGifSetOut").style.display = "none";
-      $("btnGifExport").textContent = "Optimize / Export GIF";
-    } else {
-      gifSrcImg.style.display = "none";
-      gifSrcImg.removeAttribute("src");
-      gifVid.style.display = "block";
-      $("btnGifPlay").style.display = "inline-flex";
-      $("btnGifSetIn").style.display = "inline-flex";
-      $("btnGifSetOut").style.display = "inline-flex";
-      $("btnGifExport").textContent = "Create GIF";
-      gifVid.src = convertFileSrc(path);
-      gifVid.load();
+      setJob(true, 35, "Preparing scrubbable GIF preview...", false);
+      try {
+        playPath = await invoke("prepare_gif_preview", { path });
+      } catch (err) {
+        toast("Preview error: " + err);
+      } finally {
+        setJob(false);
+      }
+      if (tok !== gifLoadTok) return;
     }
 
+    gifVid.src = convertFileSrc(playPath) + (isGif ? "?t=" + Date.now() : "");
+    gifVid.load();
     try {
       gifVidInfo = await invoke("probe_media", { path });
-      if (gifIsGifInput) {
-        const d = gifVidInfo.duration > 0 ? gifVidInfo.duration : 1.0;
-        gifTl.setDuration(d);
-        if (gifPendingRange) { gifTl.setRange(gifPendingRange[0], gifPendingRange[1]); gifPendingRange = null; }
-        gifCrop.render();
-      }
     } catch { gifVidInfo = null; }
   }
-  gifSrcImg.addEventListener("load", () => {
-    if (!gifVidInfo || !gifVidInfo.width) {
-      gifVidInfo = { width: gifSrcImg.naturalWidth, height: gifSrcImg.naturalHeight, duration: gifTl.state.duration || 1 };
-    }
-    gifCrop.render();
-  });
   gifVid.addEventListener("loadedmetadata", () => {
-    gifTl.setDuration(gifVid.duration || 0);
-    if (!gifVidInfo) gifVidInfo = { width: gifVid.videoWidth, height: gifVid.videoHeight };
+    gifTl.setDuration(gifVid.duration || (gifVidInfo?.duration || 0));
+    if (!gifVidInfo || !gifVidInfo.width) gifVidInfo = { width: gifVid.videoWidth, height: gifVid.videoHeight, duration: gifVid.duration, fps: 15 };
     if (gifPendingRange) { gifTl.setRange(gifPendingRange[0], gifPendingRange[1]); gifPendingRange = null; }
+    gifVid.currentTime = gifTl.state.start;
     gifCrop.render();
   });
 
@@ -754,9 +742,16 @@
   $("btnGifOpen").onclick = pickGif;
   $("gifEmpty").onclick = pickGif;
   $("btnGifAddImgs").onclick = pickGif;
-  $("btnGifPlay").onclick = () => { if (gifVid.paused) { gifVid.play(); $("btnGifPlay").textContent = "Pause"; } else { gifVid.pause(); $("btnGifPlay").textContent = "Play"; } };
+  $("btnGifPlay").onclick = () => {
+    if (gifVid.paused) {
+      if (gifVid.currentTime < gifTl.state.start || gifVid.currentTime >= gifTl.state.end) gifVid.currentTime = gifTl.state.start;
+      gifVid.play();
+    } else gifVid.pause();
+  };
   gifVid.addEventListener("pause", () => $("btnGifPlay").textContent = "Play");
   gifVid.addEventListener("play", () => $("btnGifPlay").textContent = "Pause");
+  $("btnGifPrevF").onclick = () => { gifVid.pause(); const step = 1 / (gifVidInfo?.fps || 15); gifVid.currentTime = Math.max(0, gifVid.currentTime - step); };
+  $("btnGifNextF").onclick = () => { gifVid.pause(); const step = 1 / (gifVidInfo?.fps || 15); gifVid.currentTime = Math.min(gifVid.duration || 0, gifVid.currentTime + step); };
   $("btnGifSetIn").onclick = () => gifTl.setRange(gifVid.currentTime, gifTl.state.end);
   $("btnGifSetOut").onclick = () => gifTl.setRange(gifTl.state.start, gifVid.currentTime);
   $("gifInNum").onchange = () => gifTl.setRange(parseFloat($("gifInNum").value) || 0, gifTl.state.end);
@@ -780,7 +775,11 @@
     gifCrop.applyAspect(parseFloat(b.dataset.ar) || 0);
   });
   $("gifFps").oninput = () => $("gifFpsVal").textContent = $("gifFps").value + " fps";
-  $("gifSpeed").oninput = () => $("gifSpeedVal").textContent = parseFloat($("gifSpeed").value).toFixed(2).replace(/\.00$/, ".0") + "x";
+  $("gifSpeed").oninput = () => {
+    const v = parseFloat($("gifSpeed").value) || 1;
+    $("gifSpeedVal").textContent = v.toFixed(2).replace(/\.00$/, ".0") + "x";
+    gifVid.playbackRate = v;
+  };
   $("gifDelay").oninput = () => $("gifDelayVal").textContent = $("gifDelay").value + " ms";
   $("gifImgW").oninput = () => $("gifImgWVal").textContent = $("gifImgW").value + " px";
   $("gifWidthGrid").addEventListener("click", (e) => {
@@ -2640,7 +2639,9 @@
   };
 
   // ==================== 8. SCREEN & REGION RECORDER ====================
-  let recMode = "monitor", recFps = 30, recActive = false, recTimerId = null, recStartedMs = 0, recLastPath = "";
+  let recMode = "monitor", recFps = 30, recActive = false, recPaused = false;
+  let recTimerId = null, recAccumSecs = 0, recSegStartedMs = 0, recLastPath = "";
+  let recOverlayOpen = false, recBusy = false;
 
   function populateMonitors(list) {
     monitors = Array.isArray(list) ? list : [];
@@ -2669,6 +2670,7 @@
       $("recY").value = m.y + Math.round((m.height - rh) / 2);
     }
     updateRecSummary();
+    pushOverlayRect();
   }
 
   function currentRecGeometry() {
@@ -2679,8 +2681,8 @@
     return {
       x: parseInt($("recX").value, 10) || 0,
       y: parseInt($("recY").value, 10) || 0,
-      width: Math.max(64, parseInt($("recW").value, 10) || 1280),
-      height: Math.max(64, parseInt($("recH").value, 10) || 720),
+      width: Math.max(160, parseInt($("recW").value, 10) || 1280),
+      height: Math.max(100, parseInt($("recH").value, 10) || 720),
     };
   }
 
@@ -2691,28 +2693,80 @@
     $("recSummaryText").textContent = `${label} · ${recFps} fps`;
   }
 
-  function setRecActiveUI(on) {
-    recActive = on;
-    $("recDot").classList.toggle("live", on);
-    $("recStatusChip").textContent = on ? "Recording" : "Ready";
+  function updateOverlayBtnLabel() {
+    $("btnRecOverlayToggle").textContent = recOverlayOpen ? "Hide Capture Frame" : "Show Capture Frame";
+  }
+
+  async function openRecOverlay() {
+    const g = currentRecGeometry();
+    try {
+      await invoke("show_rec_overlay", { x: g.x, y: g.y, width: g.width, height: g.height });
+      recOverlayOpen = true;
+      updateOverlayBtnLabel();
+    } catch {}
+  }
+
+  function pushOverlayRect() {
+    if (!recOverlayOpen) return;
+    const g = currentRecGeometry();
+    invoke("update_rec_overlay", { x: g.x, y: g.y, width: g.width, height: g.height }).catch(() => {});
+  }
+
+  function closeRecOverlay() {
+    recOverlayOpen = false;
+    updateOverlayBtnLabel();
+    invoke("hide_rec_overlay").catch(() => {});
+  }
+
+  function syncRecButtonsState(disabled) {
+    ["btnRecToggleMain", "btnRecToggleFoot", "btnRecPauseMain", "btnRecPauseFoot"].forEach((id) => {
+      $(id).disabled = disabled;
+    });
+  }
+
+  function setRecStateUI(active, paused = false, accumSecs = 0) {
+    recActive = active;
+    recPaused = paused;
+    recAccumSecs = accumSecs;
+
+    $("recDot").classList.toggle("live", active && !paused);
+    $("recDot").classList.toggle("paused", active && paused);
+    $("recStatusChip").textContent = !active ? "Ready" : paused ? "Paused" : "Recording";
+
     ["btnRecToggleMain", "btnRecToggleFoot"].forEach((id) => {
       const b = $(id);
-      b.textContent = on ? "Stop Recording" : "Start Recording";
-      b.classList.toggle("btn-danger", on);
-      b.classList.toggle("btn-primary", !on);
+      b.textContent = active ? "Stop Recording" : "Start Recording";
+      b.classList.toggle("btn-danger", active);
+      b.classList.toggle("btn-primary", !active);
     });
-    if (on) {
-      recStartedMs = Date.now();
-      $("recTimerText").textContent = "00:00.0";
-      $("recSummaryText").textContent = "Recording in progress — press Stop Recording when finished.";
+    ["btnRecPauseMain", "btnRecPauseFoot"].forEach((id) => {
+      const b = $(id);
+      b.style.display = active ? "inline-flex" : "none";
+      b.textContent = paused ? "Resume" : "Pause";
+      b.classList.toggle("btn-green", paused);
+    });
+
+    if (recTimerId) { clearInterval(recTimerId); recTimerId = null; }
+    if (active && !paused) {
+      recSegStartedMs = Date.now();
+      $("recSummaryText").textContent = "Recording in progress — pause or stop anytime.";
       recTimerId = setInterval(() => {
-        $("recTimerText").textContent = fmtTime((Date.now() - recStartedMs) / 1000);
+        const total = recAccumSecs + (Date.now() - recSegStartedMs) / 1000;
+        $("recTimerText").textContent = fmtTime(total);
       }, 100);
+    } else if (active && paused) {
+      $("recTimerText").textContent = fmtTime(recAccumSecs);
+      $("recSummaryText").textContent = "Recording paused — press Resume to continue or Stop to save.";
     } else {
-      if (recTimerId) { clearInterval(recTimerId); recTimerId = null; }
+      $("recTimerText").textContent = "00:00.0";
       updateRecSummary();
     }
   }
+
+  $("btnRecOverlayToggle").onclick = () => {
+    if (recOverlayOpen) closeRecOverlay();
+    else openRecOverlay();
+  };
 
   $("recModeSeg").addEventListener("click", (e) => {
     const b = e.target.closest("[data-rm]");
@@ -2721,6 +2775,8 @@
     document.querySelectorAll("#recModeSeg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
     $("recRegionBox").style.display = recMode === "region" ? "flex" : "none";
     syncRecMonitorDefaults();
+    if (recMode === "region") openRecOverlay();
+    else closeRecOverlay();
   });
   $("recMonitorSel").onchange = syncRecMonitorDefaults;
   $("btnRecRefreshMon").onclick = async () => {
@@ -2730,7 +2786,9 @@
       toast(`Found ${list.length} display(s)`);
     } catch {}
   };
-  ["recX", "recY", "recW", "recH"].forEach((id) => { $(id).oninput = updateRecSummary; });
+  ["recX", "recY", "recW", "recH"].forEach((id) => {
+    $(id).oninput = () => { updateRecSummary(); pushOverlayRect(); };
+  });
   $("recSizePresets").addEventListener("click", (e) => {
     const b = e.target.closest("[data-rw]");
     if (!b) return;
@@ -2742,6 +2800,7 @@
     $("recX").value = m.x + Math.round((m.width - w) / 2);
     $("recY").value = m.y + Math.round((m.height - h) / 2);
     updateRecSummary();
+    pushOverlayRect();
   });
   $("recFpsGrid").addEventListener("click", (e) => {
     const b = e.target.closest("[data-rfps]");
@@ -2752,54 +2811,120 @@
     updateRecSummary();
   });
 
-  async function toggleRecording() {
-    if (!recActive) {
-      if (!ffReady) { toast("Install the video engine first"); return; }
-      const g = currentRecGeometry();
-      $("btnRecToggleMain").disabled = true;
-      $("btnRecToggleFoot").disabled = true;
-      try {
-        await invoke("start_screen_record", {
-          req: { x: g.x, y: g.y, width: g.width, height: g.height, fps: recFps },
-        });
-        $("recPreviewWrap").classList.remove("show");
-        setRecActiveUI(true);
-      } catch (e) {
-        toast("Recorder error: " + e);
-      } finally {
-        $("btnRecToggleMain").disabled = false;
-        $("btnRecToggleFoot").disabled = false;
-      }
-    } else {
-      $("btnRecToggleMain").disabled = true;
-      $("btnRecToggleFoot").disabled = true;
-      $("recStatusChip").textContent = "Finalizing...";
-      try {
-        const res = await invoke("stop_screen_record");
-        setRecActiveUI(false);
-        recLastPath = res.output_path;
-        showResult(res);
-        $("recPreviewVid").src = convertFileSrc(res.output_path) + "?t=" + Date.now();
-        $("recPreviewVid").load();
-        $("recPreviewWrap").classList.add("show");
-        $("btnRecToTrim").style.display = "inline-flex";
-        $("btnRecToGif").style.display = "inline-flex";
-        $("btnRecToCompress").style.display = "inline-flex";
-        toast("Recording saved!");
-      } catch (e) {
-        setRecActiveUI(false);
-        toast("Stop error: " + e);
-      } finally {
-        $("btnRecToggleMain").disabled = false;
-        $("btnRecToggleFoot").disabled = false;
-      }
+  async function startRecording() {
+    if (recActive || recBusy) return;
+    if (!ffReady) { toast("Install the video engine first"); return; }
+    recBusy = true;
+    syncRecButtonsState(true);
+    const g = currentRecGeometry();
+    const showFrame = $("chkRecShowOverlay").checked || recMode === "region" || recOverlayOpen;
+    try {
+      await invoke("start_screen_record", {
+        req: { x: g.x, y: g.y, width: g.width, height: g.height, fps: recFps },
+        showFrame,
+      });
+      if (showFrame) { recOverlayOpen = true; updateOverlayBtnLabel(); }
+      $("recPreviewWrap").classList.remove("show");
+      setRecStateUI(true, false, 0);
+    } catch (e) {
+      toast("Recorder error: " + e);
+    } finally {
+      recBusy = false;
+      syncRecButtonsState(false);
     }
   }
-  $("btnRecToggleMain").onclick = toggleRecording;
-  $("btnRecToggleFoot").onclick = toggleRecording;
+
+  async function pauseRecording() {
+    if (!recActive || recPaused || recBusy) return;
+    recBusy = true;
+    syncRecButtonsState(true);
+    $("recStatusChip").textContent = "Pausing...";
+    try {
+      const secs = await invoke("pause_screen_record");
+      setRecStateUI(true, true, secs);
+    } catch (e) {
+      toast("Pause error: " + e);
+    } finally {
+      recBusy = false;
+      syncRecButtonsState(false);
+    }
+  }
+
+  async function resumeRecording() {
+    if (!recActive || !recPaused || recBusy) return;
+    recBusy = true;
+    syncRecButtonsState(true);
+    $("recStatusChip").textContent = "Resuming...";
+    try {
+      const secs = await invoke("resume_screen_record");
+      setRecStateUI(true, false, secs);
+    } catch (e) {
+      toast("Resume error: " + e);
+    } finally {
+      recBusy = false;
+      syncRecButtonsState(false);
+    }
+  }
+
+  async function stopRecording() {
+    if (!recActive || recBusy) return;
+    recBusy = true;
+    syncRecButtonsState(true);
+    $("recStatusChip").textContent = "Finalizing...";
+    try {
+      const res = await invoke("stop_screen_record");
+      setRecStateUI(false, false, 0);
+      if (recMode === "monitor") closeRecOverlay();
+      recLastPath = res.output_path;
+      showResult(res);
+      $("recPreviewVid").src = convertFileSrc(res.output_path) + "?t=" + Date.now();
+      $("recPreviewVid").load();
+      $("recPreviewWrap").classList.add("show");
+      $("btnRecToTrim").style.display = "inline-flex";
+      $("btnRecToGif").style.display = "inline-flex";
+      $("btnRecToCompress").style.display = "inline-flex";
+      toast("Recording saved!");
+    } catch (e) {
+      setRecStateUI(false, false, 0);
+      toast("Stop error: " + e);
+    } finally {
+      recBusy = false;
+      syncRecButtonsState(false);
+    }
+  }
+
+  const toggleRec = () => (recActive ? stopRecording() : startRecording());
+  const togglePause = () => (recPaused ? resumeRecording() : pauseRecording());
+  $("btnRecToggleMain").onclick = toggleRec;
+  $("btnRecToggleFoot").onclick = toggleRec;
+  $("btnRecPauseMain").onclick = togglePause;
+  $("btnRecPauseFoot").onclick = togglePause;
   $("btnRecToTrim").onclick = () => { if (recLastPath) { switchTool("trim"); loadTrimVideo(recLastPath); } };
   $("btnRecToGif").onclick = () => { if (recLastPath) { switchTool("gif"); loadGifVideo(recLastPath); } };
   $("btnRecToCompress").onclick = () => { if (recLastPath) { switchTool("discord"); loadDiscordVideo(recLastPath); } };
+
+  listen("rec-region-changed", (ev) => {
+    const d = ev.payload || {};
+    if (recMode !== "region") {
+      recMode = "region";
+      document.querySelectorAll("#recModeSeg .seg-btn").forEach((x) => x.classList.toggle("active", x.dataset.rm === "region"));
+      $("recRegionBox").style.display = "flex";
+    }
+    if (typeof d.x === "number") $("recX").value = d.x;
+    if (typeof d.y === "number") $("recY").value = d.y;
+    if (typeof d.width === "number") $("recW").value = d.width;
+    if (typeof d.height === "number") $("recH").value = d.height;
+    updateRecSummary();
+  });
+
+  listen("rec-overlay-action", (ev) => {
+    const act = ev.payload?.action;
+    if (act === "start") startRecording();
+    else if (act === "pause") pauseRecording();
+    else if (act === "resume") resumeRecording();
+    else if (act === "stop") stopRecording();
+    else if (act === "close") closeRecOverlay();
+  });
 
   // ==================== 9. MEDIA LINK DOWNLOADER ====================
   let dlPreset = "best_mp4", dlLastPath = "";
@@ -3074,6 +3199,12 @@
       else if (e.key === "o" || e.key === "O") $("btnTrimSetOut").click();
       else if (e.key === "ArrowLeft") $("btnTrimPrevF").click();
       else if (e.key === "ArrowRight") $("btnTrimNextF").click();
+    } else if (activeTool === "gif" && gifMode === "video" && gifVidPath) {
+      if (e.code === "Space") { e.preventDefault(); $("btnGifPlay").click(); }
+      else if (e.key === "i" || e.key === "I") $("btnGifSetIn").click();
+      else if (e.key === "o" || e.key === "O") $("btnGifSetOut").click();
+      else if (e.key === "ArrowLeft") $("btnGifPrevF").click();
+      else if (e.key === "ArrowRight") $("btnGifNextF").click();
     } else if (activeTool === "photo") {
       if (e.code === "Space" && !phSpaceHeld) { e.preventDefault(); phSpaceHeld = true; updatePhotoCursor(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); $("btnPhUndo").click(); }

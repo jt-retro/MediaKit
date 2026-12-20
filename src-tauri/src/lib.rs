@@ -1,4 +1,5 @@
 mod ffmpeg;
+mod overlay;
 mod pdf_tools;
 mod win_native;
 
@@ -185,9 +186,50 @@ async fn generate_filmstrip(
 }
 
 #[tauri::command]
+async fn prepare_gif_preview(
+    state: State<'_, AppConfigState>,
+    path: String,
+) -> Result<String, String> {
+    ffmpeg::prepare_gif_preview(&state.bin_dir, &path).await
+}
+
+#[tauri::command]
+async fn show_rec_overlay(
+    app: AppHandle,
+    state: State<'_, AppConfigState>,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Result<bool, String> {
+    let rec_state = {
+        let g = state.active_recorder.lock().await;
+        match g.as_ref() {
+            Some(r) if r.paused => overlay::OverlayRecState::Paused,
+            Some(_) => overlay::OverlayRecState::Recording,
+            None => overlay::OverlayRecState::Idle,
+        }
+    };
+    overlay::show_overlay(app, x, y, width, height, rec_state);
+    Ok(true)
+}
+
+#[tauri::command]
+fn update_rec_overlay(x: i32, y: i32, width: i32, height: i32) {
+    overlay::update_overlay_rect(x, y, width, height);
+}
+
+#[tauri::command]
+fn hide_rec_overlay() {
+    overlay::hide_overlay();
+}
+
+#[tauri::command]
 async fn start_screen_record(
+    app: AppHandle,
     state: State<'_, AppConfigState>,
     req: ScreenRecordReq,
+    show_frame: Option<bool>,
 ) -> Result<bool, String> {
     let mut guard = state.active_recorder.lock().await;
     if guard.is_some() {
@@ -195,9 +237,42 @@ async fn start_screen_record(
     }
     let out = state.get_output_dir();
     let gpu = state.active_gpu_encoder();
-    let rec = ffmpeg::start_screen_record(&state.bin_dir, &out, &gpu, req).await?;
+    let rec = ffmpeg::start_screen_record(&state.bin_dir, &out, &gpu, req.clone()).await?;
     *guard = Some(rec);
+    if show_frame.unwrap_or(false) || overlay::is_overlay_visible() {
+        overlay::show_overlay(
+            app,
+            req.x,
+            req.y,
+            req.width as i32,
+            req.height as i32,
+            overlay::OverlayRecState::Recording,
+        );
+        overlay::set_overlay_rec_state(overlay::OverlayRecState::Recording, 0.0);
+    }
     Ok(true)
+}
+
+#[tauri::command]
+async fn pause_screen_record(state: State<'_, AppConfigState>) -> Result<f64, String> {
+    let mut guard = state.active_recorder.lock().await;
+    let Some(rec) = guard.as_mut() else {
+        return Err("No active recording".to_string());
+    };
+    let secs = ffmpeg::pause_screen_record(rec).await?;
+    overlay::set_overlay_rec_state(overlay::OverlayRecState::Paused, secs);
+    Ok(secs)
+}
+
+#[tauri::command]
+async fn resume_screen_record(state: State<'_, AppConfigState>) -> Result<f64, String> {
+    let mut guard = state.active_recorder.lock().await;
+    let Some(rec) = guard.as_mut() else {
+        return Err("No active recording".to_string());
+    };
+    let secs = ffmpeg::resume_screen_record(rec).await?;
+    overlay::set_overlay_rec_state(overlay::OverlayRecState::Recording, secs);
+    Ok(secs)
 }
 
 #[tauri::command]
@@ -207,9 +282,12 @@ async fn stop_screen_record(state: State<'_, AppConfigState>) -> Result<ExportRe
         guard.take()
     };
     let Some(rec) = rec else {
+        overlay::set_overlay_rec_state(overlay::OverlayRecState::Idle, 0.0);
         return Err("No active recording".to_string());
     };
-    ffmpeg::stop_screen_record(rec).await
+    let res = ffmpeg::stop_screen_record(rec).await;
+    overlay::set_overlay_rec_state(overlay::OverlayRecState::Idle, 0.0);
+    res
 }
 
 #[tauri::command]
@@ -536,8 +614,14 @@ pub fn run() {
             download_ytdlp,
             cancel_active_job,
             generate_filmstrip,
+            prepare_gif_preview,
             list_monitors,
+            show_rec_overlay,
+            update_rec_overlay,
+            hide_rec_overlay,
             start_screen_record,
+            pause_screen_record,
+            resume_screen_record,
             stop_screen_record,
             run_ytdlp_download,
             get_pdf_info,
@@ -562,6 +646,9 @@ pub fn run() {
             copy_canvas_image
         ])
         .on_window_event(|window, event| {
+            if let WindowEvent::Destroyed = event {
+                overlay::hide_overlay();
+            }
             if let WindowEvent::DragDrop(ev) = event {
                 match ev {
                     DragDropEvent::Enter { .. } => {
