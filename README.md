@@ -2,8 +2,6 @@
 
 A fast, compact, all-in-one local media studio for Windows built with **Rust + Tauri v2** — zero cloud uploads, zero watermarks, zero subscriptions.
 
-<img src="Demo.gif" alt="MediaKit Demo" width="100%" />
-
 ## Tools Included
 
 - **Video Trim & Crop** — 60 FPS timeline with live thumbnail filmstrip, frame stepping (`-1f`/`+1f`), lossless instant trim or GPU/CPU re-encode, visual crop box with aspect presets (`16:9`, `9:16`, `1:1`, `4:5`, `4:3`, `21:9`, Banner), rotate, flip, speed, mute, and 1-click **Grab Frame** / **Edit Frame**.
