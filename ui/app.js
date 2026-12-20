@@ -1348,14 +1348,32 @@
     if (phActiveTab === "crop") phCrop.render();
   }
 
-  function stepPhotoZoom(delta) {
+  function stepPhotoZoom(delta, clientX = null, clientY = null) {
     if (!phBaseCanvas) return;
+    const box = $("phStageBody");
+    const boxRect = box.getBoundingClientRect();
+    const oldRect = phCanvas.getBoundingClientRect();
+
+    // Anchor point: mouse cursor if zooming with wheel, otherwise center of viewport
+    const cx = clientX !== null ? clientX : (boxRect.left + boxRect.width / 2);
+    const cy = clientY !== null ? clientY : (boxRect.top + boxRect.height / 2);
+    const fx = oldRect.width > 0 ? (cx - oldRect.left) / oldRect.width : 0.5;
+    const fy = oldRect.height > 0 ? (cy - oldRect.top) / oldRect.height : 0.5;
+    const viewX = cx - boxRect.left;
+    const viewY = cy - boxRect.top;
+
     if (phZoom <= 0) {
-      const r = phCanvas.getBoundingClientRect();
-      phZoom = r.width > 0 ? (r.width / phBaseCanvas.width) : 1;
+      phZoom = oldRect.width > 0 ? (oldRect.width / phBaseCanvas.width) : 1;
     }
     phZoom = Math.max(0.2, Math.min(6.0, phZoom * (delta > 0 ? 1.2 : 1 / 1.2)));
     applyPhotoZoom();
+
+    // Adjust scroll so the exact image pixel under the cursor stays pinned in place
+    const newRect = phCanvas.getBoundingClientRect();
+    const curTargetX = newRect.left + fx * newRect.width;
+    const curTargetY = newRect.top + fy * newRect.height;
+    box.scrollLeft += curTargetX - (boxRect.left + viewX);
+    box.scrollTop += curTargetY - (boxRect.top + viewY);
   }
 
   $("btnPhZoomIn").onclick = () => stepPhotoZoom(1);
@@ -1364,7 +1382,7 @@
   $("phStageBody").addEventListener("wheel", (e) => {
     if (!phBaseCanvas) return;
     e.preventDefault();
-    stepPhotoZoom(e.deltaY < 0 ? 1 : -1);
+    stepPhotoZoom(e.deltaY < 0 ? 1 : -1, e.clientX, e.clientY);
   }, { passive: false });
 
   function updatePhotoCursor() {
