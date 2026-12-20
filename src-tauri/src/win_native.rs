@@ -8,9 +8,13 @@ use std::thread;
 use std::time::Duration;
 
 use image::ImageFormat;
+use serde::Serialize;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, GlobalFree, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM,
+    CloseHandle, GetLastError, GlobalFree, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, RECT,
+};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -175,7 +179,8 @@ pub fn pick_files_dialog(title: &str, multi: bool, filter_kind: &str) -> Vec<Pat
                 "video" => ("Video Files", "*.mp4;*.mkv;*.mov;*.webm;*.avi;*.wmv;*.flv;*.m4v;*.gif"),
                 "audio" => ("Audio & Video Files", "*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.aac;*.opus;*.wma;*.mp4;*.mkv;*.mov;*.webm"),
                 "image" => ("Image Files", "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.ico;*.jfif"),
-                _ => ("All Media Files", "*.mp4;*.mkv;*.mov;*.webm;*.avi;*.gif;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.opus;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.ico"),
+                "pdf" => ("PDF Documents", "*.pdf"),
+                _ => ("All Media Files", "*.mp4;*.mkv;*.mov;*.webm;*.avi;*.gif;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.opus;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.ico;*.pdf"),
             };
             let n1 = to_wide_null(name_str);
             let s1 = to_wide_null(spec_str);
@@ -224,6 +229,63 @@ pub fn pick_files_dialog(title: &str, multi: bool, filter_kind: &str) -> Vec<Pat
     })
     .join()
     .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MonitorRect {
+    pub index: usize,
+    pub label: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub primary: bool,
+}
+
+unsafe extern "system" fn enum_mon_cb(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rc: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let list = &mut *(lparam.0 as *mut Vec<MonitorRect>);
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(hmon, &mut info.monitorInfo as *mut _ as *mut _).as_bool() {
+        let r = info.monitorInfo.rcMonitor;
+        let primary = (info.monitorInfo.dwFlags & 1) != 0;
+        let idx = list.len();
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        list.push(MonitorRect {
+            index: idx,
+            label: format!("Monitor {} ({}×{}){}", idx + 1, w, h, if primary { " · Primary" } else { "" }),
+            x: r.left,
+            y: r.top,
+            width: w,
+            height: h,
+            primary,
+        });
+    }
+    BOOL(1)
+}
+
+pub fn list_monitors() -> Vec<MonitorRect> {
+    let mut list: Vec<MonitorRect> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            HDC(std::ptr::null_mut()),
+            None,
+            Some(enum_mon_cb),
+            LPARAM(&mut list as *mut _ as isize),
+        );
+    }
+    list.sort_by_key(|m| (!m.primary, m.index));
+    for (i, m) in list.iter_mut().enumerate() {
+        m.index = i;
+        m.label = format!("Monitor {} ({}×{}){}", i + 1, m.width, m.height, if m.primary { " · Primary" } else { "" });
+    }
+    list
 }
 
 pub struct SingleInstanceGuard(HANDLE);

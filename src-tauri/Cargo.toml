@@ -20,6 +20,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io
 dirs = "5"
 chrono = "0.4"
 base64 = "0.22"
+lopdf = { version = "0.34", default-features = false, features = ["nom_parser"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif", "ico"] }
 
 [dependencies.windows]
@@ -29,6 +30,7 @@ features = [
     "Win32_System_Com",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
+    "Win32_Graphics_Gdi",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",

@@ -53,6 +53,18 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
           File Converter
         </button>
+        <button class="nav-btn" data-tool="record">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/></svg>
+          Screen Record
+        </button>
+        <button class="nav-btn" data-tool="download">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          Link Downloader
+        </button>
+        <button class="nav-btn" data-tool="pdf">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+          PDF Tools
+        </button>
       </nav>
 
       <div class="rail-foot">
@@ -80,7 +92,10 @@
       <div class="job-bar" id="jobBar">
         <div class="job-row">
           <span id="jobLabel">Processing...</span>
-          <span class="mono" id="jobPct">0%</span>
+          <div class="row" style="gap:10px">
+            <span class="mono" id="jobPct">0%</span>
+            <button class="btn btn-danger btn-sm" id="btnCancelJob" style="padding:3px 9px;font-size:11.5px">Cancel</button>
+          </div>
         </div>
         <div class="prog-track"><div class="prog-fill" id="jobFill"></div></div>
       </div>
@@ -133,6 +148,7 @@
           <div class="timeline-bar" id="trimTimeline">
             <div class="tl-ruler" id="trimRuler"></div>
             <div class="tl-track" id="trimTrack">
+              <img class="tl-filmstrip" id="trimFilmstrip" alt="" />
               <div class="tl-range" id="trimRange"></div>
               <div class="tl-playhead" id="trimPlayhead"></div>
               <div class="tl-handle in" id="trimHandleIn" title="Drag Start"></div>
@@ -228,7 +244,7 @@
             <div class="stage-title">
               GIF Maker
               <div class="seg" id="gifModeSeg" style="margin-left:8px">
-                <button class="seg-btn active" data-gm="video">Video → GIF</button>
+                <button class="seg-btn active" data-gm="video">Video / GIF</button>
                 <button class="seg-btn" data-gm="images">Images → GIF</button>
               </div>
             </div>
@@ -239,13 +255,14 @@
 
           <div class="stage-body">
             <div class="drop-empty" id="gifEmpty">
-              <h3 id="gifEmptyTitle">Drop a video to turn into a crisp GIF</h3>
-              <p id="gifEmptySub">MP4, MKV, MOV, WebM, AVI</p>
+              <h3 id="gifEmptyTitle">Drop a video or GIF to create &amp; optimize</h3>
+              <p id="gifEmptySub">MP4, MKV, MOV, WebM, AVI, GIF</p>
               <button class="btn btn-primary" id="btnGifPickEmpty">Choose File</button>
             </div>
 
             <div class="media-stage-wrap" id="gifStageWrap">
               <video id="gifVideo" preload="metadata" loop></video>
+              <img id="gifSrcImg" style="display:none;max-width:100%;max-height:calc(100vh - 235px);border-radius:8px" alt="GIF source" />
               <div class="crop-overlay" id="gifCropOverlay">
                 <div class="crop-box" id="gifCropBox">
                   <div class="crop-handle nw" data-h="nw"></div>
@@ -264,6 +281,7 @@
           <div class="timeline-bar" id="gifTimeline">
             <div class="tl-ruler" id="gifRuler"></div>
             <div class="tl-track" id="gifTrack">
+              <img class="tl-filmstrip" id="gifFilmstrip" alt="" />
               <div class="tl-range" id="gifRange"></div>
               <div class="tl-playhead" id="gifPlayhead"></div>
               <div class="tl-handle in" id="gifHandleIn"></div>
@@ -351,11 +369,12 @@
             </div>
 
             <div class="sec">
-              <div class="sec-lbl">Effects</div>
+              <div class="sec-lbl">Effects &amp; Captions</div>
               <label class="chk-row"><input type="checkbox" id="chkGifReverse" /> Reverse playback</label>
               <label class="chk-row"><input type="checkbox" id="chkGifBoomerang" /> Boomerang (forward + reverse)</label>
-              <input class="input" id="gifTopText" placeholder="Top meme text..." />
-              <input class="input" id="gifBottomText" placeholder="Bottom meme text..." />
+              <textarea class="input" id="gifWhiteBarText" rows="2" placeholder="White top caption bar..."></textarea>
+              <input class="input" id="gifTopText" placeholder="Top overlay text..." />
+              <input class="input" id="gifBottomText" placeholder="Bottom overlay text..." />
             </div>
 
             <div class="sec">
@@ -515,7 +534,7 @@
                   <span>In:</span><input class="input mono time-in" id="audInNum" type="number" min="0" step="0.1" value="0" />
                   <span>Out:</span><input class="input mono time-in" id="audOutNum" type="number" min="0" step="0.1" value="0" />
                 </div>
-                <audio id="audPlayer" style="display:none"></audio>
+                <audio id="audPlayer" crossorigin="anonymous" style="display:none"></audio>
               </div>
             </div>
           </div>
@@ -734,6 +753,7 @@
               <button class="seg-btn" data-pt="indexed">Indexed</button>
               <button class="seg-btn" data-pt="crop">Crop</button>
               <button class="seg-btn" data-pt="draw">Draw</button>
+              <button class="seg-btn" data-pt="frame">Frame</button>
             </div>
           </div>
 
@@ -879,7 +899,49 @@
               <input type="range" id="sDrawAlpha" min="10" max="100" value="100" />
             </div>
             <div class="sec" id="phTextRow" style="display:none">
-              <input class="input" id="phCaptionTxt" placeholder="Type text, then click image..." />
+              <input class="input" id="phCaptionTxt" placeholder="Type text, click image to place & drag..." />
+              <div class="row" id="phTextActions" style="display:none">
+                <button class="btn btn-primary btn-sm" style="flex:1" id="btnPhStampText">Stamp Text</button>
+                <button class="btn btn-sm" id="btnPhCancelText">Cancel</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="insp-scroll" id="phTabFrame" style="display:none">
+            <div class="sec">
+              <div class="sec-lbl">White Top Caption Bar</div>
+              <textarea class="input" id="phWhiteBarTxt" rows="2" placeholder="Optional caption bar above image..."></textarea>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Screenshot Frame</div>
+              <div class="row" style="flex-wrap:wrap;gap:6px" id="phFrameBgs">
+                <button class="bg-swatch-grad active" data-fb="none" style="background:linear-gradient(45deg,#333 25%,#555 25%,#555 50%,#333 50%,#333 75%,#555 75%);background-size:10px 10px" title="No Frame"></button>
+                <button class="bg-swatch-grad" data-fb="slate" style="background:linear-gradient(135deg,#3b3e46,#1f2126)" title="Slate"></button>
+                <button class="bg-swatch-grad" data-fb="indigo" style="background:linear-gradient(135deg,#5865f2,#2c327a)" title="Indigo"></button>
+                <button class="bg-swatch-grad" data-fb="ocean" style="background:linear-gradient(135deg,#2b5876,#1b3347)" title="Ocean"></button>
+                <button class="bg-swatch-grad" data-fb="warm" style="background:linear-gradient(135deg,#6b483d,#2b2124)" title="Warm Matte"></button>
+                <button class="bg-swatch-grad" data-fb="forest" style="background:linear-gradient(135deg,#245440,#182b24)" title="Forest"></button>
+                <button class="bg-swatch-grad" data-fb="paper" style="background:#f2f3f5" title="Paper"></button>
+                <button class="bg-swatch-grad" data-fb="midnight" style="background:#111214;border-color:#4e5058" title="Midnight"></button>
+                <input type="color" class="color-pick" id="phFrameCustomColor" value="#2b2d31" title="Custom solid backdrop" />
+              </div>
+              <div class="slider-row" style="margin-top:4px">
+                <div class="slider-top"><span>Padding</span><strong id="vFrmPad">0 px</strong></div>
+                <input type="range" id="sFrmPad" min="0" max="140" value="0" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-top"><span>Corner Radius</span><strong id="vFrmRad">14 px</strong></div>
+                <input type="range" id="sFrmRad" min="0" max="48" value="14" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-top"><span>Drop Shadow</span><strong id="vFrmShad">55%</strong></div>
+                <input type="range" id="sFrmShad" min="0" max="100" value="55" />
+              </div>
+              <div class="row" style="margin-top:4px">
+                <button class="btn btn-primary btn-sm" style="flex:1" id="btnPhApplyFrame">Apply Frame</button>
+                <button class="btn btn-sm" id="btnPhClearFrame">Clear</button>
+              </div>
             </div>
           </div>
 
@@ -911,7 +973,7 @@
           <div class="stage-body">
             <div class="drop-empty" id="colEmpty">
               <h3>Drop multiple photos to build a collage</h3>
-              <p>Click cells to zoom or swap — export crisp PNG, JPG, or copy straight to Discord</p>
+              <p>Drag cells to position, scroll to zoom — export PNG, JPG, or copy to clipboard</p>
               <button class="btn btn-primary">Choose Photos</button>
             </div>
             <div class="canvas-stage" id="colCanvasStage">
@@ -1076,6 +1138,245 @@
           </div>
         </aside>
       </section>
+
+      <!-- ==================== 8. SCREEN & REGION RECORDER ==================== -->
+      <section class="tool-page" id="page-record">
+        <div class="stage-col">
+          <div class="stage-head">
+            <div class="stage-title">
+              Screen Recorder
+              <span class="meta-chip" id="recStatusChip">Ready</span>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm" id="btnRecToTrim" style="display:none">To Trim</button>
+              <button class="btn btn-sm" id="btnRecToGif" style="display:none">To GIF</button>
+              <button class="btn btn-sm" id="btnRecToCompress" style="display:none">Compress</button>
+            </div>
+          </div>
+
+          <div class="stage-body">
+            <div class="studio-card" id="recStudioCard">
+              <div class="rec-timer">
+                <span class="rec-dot" id="recDot"></span>
+                <span id="recTimerText">00:00.0</span>
+              </div>
+              <div style="text-align:center;font-size:12.5px;color:var(--text-1)" id="recSummaryText">Select a monitor or region and press Start Recording.</div>
+              <div class="row" style="justify-content:center;margin-top:4px">
+                <button class="btn btn-primary" id="btnRecToggleMain" style="min-width:180px;padding:10px 18px">Start Recording</button>
+              </div>
+            </div>
+
+            <div class="media-stage-wrap" id="recPreviewWrap" style="margin-top:14px;flex-direction:column;gap:10px">
+              <video id="recPreviewVid" controls preload="metadata" style="max-height:calc(100vh - 340px)"></video>
+            </div>
+          </div>
+        </div>
+
+        <aside class="inspector">
+          <div class="insp-scroll">
+            <div class="sec">
+              <div class="sec-lbl">Capture Mode</div>
+              <div class="seg" id="recModeSeg">
+                <button class="seg-btn active" data-rm="monitor">Full Monitor</button>
+                <button class="seg-btn" data-rm="region">Custom Region</button>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">
+                <span>Display</span>
+                <button class="btn btn-sm" id="btnRecRefreshMon" style="padding:2px 7px;font-size:11px">Refresh</button>
+              </div>
+              <select class="select" id="recMonitorSel"></select>
+            </div>
+
+            <div class="sec" id="recRegionBox" style="display:none">
+              <div class="sec-lbl">Region Coordinates (px)</div>
+              <div class="grid-2">
+                <div>
+                  <span style="font-size:11px;color:var(--text-2)">Left (X)</span>
+                  <input class="input mono" id="recX" type="number" value="0" />
+                </div>
+                <div>
+                  <span style="font-size:11px;color:var(--text-2)">Top (Y)</span>
+                  <input class="input mono" id="recY" type="number" value="0" />
+                </div>
+                <div>
+                  <span style="font-size:11px;color:var(--text-2)">Width</span>
+                  <input class="input mono" id="recW" type="number" min="64" step="2" value="1280" />
+                </div>
+                <div>
+                  <span style="font-size:11px;color:var(--text-2)">Height</span>
+                  <input class="input mono" id="recH" type="number" min="64" step="2" value="720" />
+                </div>
+              </div>
+              <div class="grid-2" id="recSizePresets" style="margin-top:4px">
+                <button class="chip" data-rw="1280" data-rh="720">1280 × 720</button>
+                <button class="chip" data-rw="1920" data-rh="1080">1920 × 1080</button>
+                <button class="chip" data-rw="1080" data-rh="1080">1080 × 1080</button>
+                <button class="chip" data-rw="800" data-rh="600">800 × 600</button>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Frame Rate</div>
+              <div class="grid-3" id="recFpsGrid">
+                <button class="chip" data-rfps="15">15 fps</button>
+                <button class="chip active" data-rfps="30">30 fps</button>
+                <button class="chip" data-rfps="60">60 fps</button>
+              </div>
+            </div>
+
+            <div class="info-card">
+              <div>Saves straight to MP4 in your output folder, ready to trim or turn into a GIF in one click.</div>
+            </div>
+          </div>
+
+          <div class="insp-foot">
+            <button class="btn btn-primary btn-lg" id="btnRecToggleFoot">Start Recording</button>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ==================== 9. MEDIA LINK DOWNLOADER ==================== -->
+      <section class="tool-page" id="page-download">
+        <div class="stage-col">
+          <div class="stage-head">
+            <div class="stage-title">
+              Link Downloader
+              <span class="meta-chip" id="dlStatusChip" style="display:none"></span>
+            </div>
+          </div>
+
+          <div class="stage-body">
+            <div class="studio-card">
+              <div id="dlSetupBanner" class="row" style="display:none;justify-content:space-between;background:rgba(240,178,50,0.12);border:1px solid rgba(240,178,50,0.35);padding:10px 12px;border-radius:8px">
+                <span style="font-size:12.5px"><strong>Link downloader not installed.</strong></span>
+                <button class="btn btn-primary btn-sm" id="btnDlInstall">Install (~18 MB)</button>
+              </div>
+
+              <div class="sec">
+                <div class="sec-lbl">Media Link (URL)</div>
+                <div class="row">
+                  <input class="input" id="dlUrlInput" placeholder="Paste YouTube, X, TikTok, Reddit, Instagram, or Twitch link..." />
+                  <button class="btn btn-sm" id="btnDlPaste">Paste</button>
+                </div>
+              </div>
+
+              <div id="dlResultBox" style="display:none;flex-direction:column;gap:10px;border-top:1px solid var(--border-dim);padding-top:12px">
+                <div class="row" style="justify-content:space-between">
+                  <div style="min-width:0;flex:1">
+                    <div class="conv-name" id="dlResName">—</div>
+                    <div class="conv-sub" id="dlResMeta">—</div>
+                  </div>
+                  <button class="btn btn-sm" id="btnDlReveal">Folder</button>
+                </div>
+                <div class="row" style="flex-wrap:wrap">
+                  <button class="btn btn-sm" id="btnDlToTrim">To Trim</button>
+                  <button class="btn btn-sm" id="btnDlToGif">To GIF</button>
+                  <button class="btn btn-sm" id="btnDlToCompress">Compress</button>
+                  <button class="btn btn-sm" id="btnDlToAudio">To Audio</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="inspector">
+          <div class="insp-scroll">
+            <div class="sec">
+              <div class="sec-lbl">Format &amp; Quality</div>
+              <div style="display:flex;flex-direction:column;gap:6px" id="dlPresets">
+                <button class="discord-preset active" data-dlp="best_mp4"><strong>Best Video (MP4)</strong><span>Highest available quality</span></button>
+                <button class="discord-preset" data-dlp="1080p"><strong>1080p MP4</strong><span>Full HD video + audio</span></button>
+                <button class="discord-preset" data-dlp="720p"><strong>720p MP4</strong><span>Smaller HD download</span></button>
+                <button class="discord-preset" data-dlp="mp3"><strong>Audio Only (MP3)</strong><span>Extract high-quality MP3</span></button>
+                <button class="discord-preset" data-dlp="wav"><strong>Audio Only (WAV)</strong><span>Lossless PCM audio</span></button>
+              </div>
+            </div>
+
+            <div class="info-card">
+              <div>Downloads a single clip directly to your output folder without playlists.</div>
+            </div>
+          </div>
+
+          <div class="insp-foot">
+            <button class="btn btn-primary btn-lg" id="btnDlRun">Download Media</button>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ==================== 10. PDF TOOLS ==================== -->
+      <section class="tool-page" id="page-pdf">
+        <div class="stage-col">
+          <div class="stage-head">
+            <div class="stage-title">
+              PDF Tools
+              <div class="seg" id="pdfModeSeg" style="margin-left:8px">
+                <button class="seg-btn active" data-pm="img2pdf">Images → PDF</button>
+                <button class="seg-btn" data-pm="merge">Merge PDFs</button>
+                <button class="seg-btn" data-pm="split">Split / Extract</button>
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm" id="btnPdfAdd">Add Files</button>
+              <button class="btn btn-sm btn-danger" id="btnPdfClear">Clear</button>
+            </div>
+          </div>
+
+          <div class="stage-body" style="align-items:stretch;justify-content:flex-start">
+            <div class="drop-empty" id="pdfEmpty" style="margin:auto">
+              <h3 id="pdfEmptyTitle">Drop images to combine into a PDF</h3>
+              <p id="pdfEmptySub">PNG, JPG, WebP, BMP — reorder pages before exporting</p>
+              <button class="btn btn-primary" id="btnPdfEmptyPick">Choose Files</button>
+            </div>
+            <div class="conv-list" id="pdfList"></div>
+          </div>
+        </div>
+
+        <aside class="inspector">
+          <div class="insp-scroll" id="pdfImgOpts">
+            <div class="sec">
+              <div class="sec-lbl">Page Size</div>
+              <select class="select" id="pdfPageSize">
+                <option value="auto" selected>Auto Fit Image</option>
+                <option value="a4">A4 (Portrait)</option>
+                <option value="letter">US Letter</option>
+              </select>
+              <div class="slider-row" style="margin-top:6px">
+                <div class="slider-top"><span>Page Margin</span><strong id="vPdfMargin">18 pt</strong></div>
+                <input type="range" id="sPdfMargin" min="0" max="72" step="6" value="18" />
+              </div>
+            </div>
+          </div>
+
+          <div class="insp-scroll" id="pdfMergeOpts" style="display:none">
+            <div class="info-card" id="pdfMergeSummary">
+              <div>Add 2 or more PDF files and arrange their order using the arrows.</div>
+            </div>
+          </div>
+
+          <div class="insp-scroll" id="pdfSplitOpts" style="display:none">
+            <div class="sec">
+              <div class="sec-lbl">Pages to Extract</div>
+              <input class="input mono" id="pdfSplitSpec" placeholder="e.g. 1-3, 5, 8-10" />
+              <div class="grid-2" id="pdfSplitQuick" style="margin-top:4px">
+                <button class="chip" data-psq="first">First Half</button>
+                <button class="chip" data-psq="second">Second Half</button>
+                <button class="chip" data-psq="odd">Odd Pages</button>
+                <button class="chip" data-psq="even">Even Pages</button>
+              </div>
+            </div>
+            <div class="info-card" id="pdfSplitSummary">
+              <div>Select a PDF file to view total pages and extract specific ranges.</div>
+            </div>
+          </div>
+
+          <div class="insp-foot">
+            <button class="btn btn-primary btn-lg" id="btnPdfRun" disabled>Create PDF</button>
+          </div>
+        </aside>
+      </section>
     </main>
   </div>
 
@@ -1110,6 +1411,16 @@
             <span id="ffText">Checking...</span>
           </span>
           <button class="btn btn-sm" id="btnSettingsFf">Install</button>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="sec-lbl">Link Downloader</div>
+        <div class="row" style="justify-content:space-between;background:var(--bg-0);padding:9px 11px;border-radius:8px;border:1px solid var(--border-dim)">
+          <span style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600">
+            <span class="dot" id="ytDot"></span>
+            <span id="ytText">Checking...</span>
+          </span>
+          <button class="btn btn-sm" id="btnSettingsYt">Install</button>
         </div>
       </div>
     </div>

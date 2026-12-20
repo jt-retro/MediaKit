@@ -1,4 +1,5 @@
 mod ffmpeg;
+mod pdf_tools;
 mod win_native;
 
 use std::fs;
@@ -11,9 +12,12 @@ use serde_json::json;
 use tauri::{AppHandle, DragDropEvent, Emitter, State, WindowEvent};
 
 use ffmpeg::{
-    AudioTrimReq, ConvertFileReq, DiscordFitReq, ExportResult, FfmpegStatus, ImagesToGifReq,
-    MediaInfo, MergeVideosReq, MuxAudioReq, TrimCropReq, VideoToGifReq,
+    ActiveJobTracker, ActiveRecorder, AudioTrimReq, ConvertFileReq, DiscordFitReq, ExportResult,
+    FfmpegStatus, ImagesToGifReq, MediaInfo, MergeVideosReq, MuxAudioReq, ScreenRecordReq,
+    TrimCropReq, VideoToGifReq, YtdlpDownloadReq, YtdlpStatus,
 };
+use pdf_tools::{ImagesToPdfReq, MergePdfsReq, PdfInfo, SplitPdfReq};
+use win_native::MonitorRect;
 
 struct AppConfigState {
     config_dir: PathBuf,
@@ -22,6 +26,8 @@ struct AppConfigState {
     output_dir: Mutex<PathBuf>,
     use_gpu: Mutex<bool>,
     gpu_encoder: Mutex<Option<String>>,
+    active_job: ActiveJobTracker,
+    active_recorder: tokio::sync::Mutex<Option<ActiveRecorder>>,
 }
 
 impl AppConfigState {
@@ -65,6 +71,8 @@ impl AppConfigState {
             output_dir: Mutex::new(output_dir),
             use_gpu: Mutex::new(use_gpu),
             gpu_encoder: Mutex::new(None),
+            active_job: ActiveJobTracker::default(),
+            active_recorder: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -121,6 +129,8 @@ impl AppConfigState {
 #[derive(Serialize)]
 struct ConfigSummary {
     ffmpeg: FfmpegStatus,
+    ytdlp: YtdlpStatus,
+    monitors: Vec<MonitorRect>,
     output_dir: String,
     default_output_dir: String,
     use_gpu: bool,
@@ -144,12 +154,127 @@ async fn get_app_config(state: State<'_, AppConfigState>) -> Result<ConfigSummar
         };
         ff.gpu_encoder = gpu;
     }
+    let ytdlp = ffmpeg::locate_ytdlp(&state.bin_dir);
+    let monitors = win_native::list_monitors();
     Ok(ConfigSummary {
         ffmpeg: ff,
+        ytdlp,
+        monitors,
         output_dir: state.get_output_dir().to_string_lossy().to_string(),
         default_output_dir: state.default_output_dir.to_string_lossy().to_string(),
         use_gpu: *state.use_gpu.lock().unwrap(),
     })
+}
+
+#[tauri::command]
+fn cancel_active_job(state: State<'_, AppConfigState>) -> bool {
+    state.active_job.cancel()
+}
+
+#[tauri::command]
+fn list_monitors() -> Vec<MonitorRect> {
+    win_native::list_monitors()
+}
+
+#[tauri::command]
+async fn generate_filmstrip(
+    state: State<'_, AppConfigState>,
+    path: String,
+) -> Result<String, String> {
+    ffmpeg::generate_filmstrip(&state.bin_dir, &path).await
+}
+
+#[tauri::command]
+async fn start_screen_record(
+    state: State<'_, AppConfigState>,
+    req: ScreenRecordReq,
+) -> Result<bool, String> {
+    let mut guard = state.active_recorder.lock().await;
+    if guard.is_some() {
+        return Err("Recording is already active".to_string());
+    }
+    let out = state.get_output_dir();
+    let gpu = state.active_gpu_encoder();
+    let rec = ffmpeg::start_screen_record(&state.bin_dir, &out, &gpu, req).await?;
+    *guard = Some(rec);
+    Ok(true)
+}
+
+#[tauri::command]
+async fn stop_screen_record(state: State<'_, AppConfigState>) -> Result<ExportResult, String> {
+    let rec = {
+        let mut guard = state.active_recorder.lock().await;
+        guard.take()
+    };
+    let Some(rec) = rec else {
+        return Err("No active recording".to_string());
+    };
+    ffmpeg::stop_screen_record(rec).await
+}
+
+#[tauri::command]
+async fn download_ytdlp(
+    app: AppHandle,
+    state: State<'_, AppConfigState>,
+) -> Result<YtdlpStatus, String> {
+    let bin = state.bin_dir.clone();
+    ffmpeg::download_ytdlp(&bin, |pct, label| {
+        let _ = app.emit("ytdlp-download-progress", json!({ "pct": pct, "label": label }));
+    })
+    .await
+}
+
+#[tauri::command]
+async fn run_ytdlp_download(
+    app: AppHandle,
+    state: State<'_, AppConfigState>,
+    req: YtdlpDownloadReq,
+) -> Result<ExportResult, String> {
+    let out = state.get_output_dir();
+    ffmpeg::run_ytdlp_download(&state.bin_dir, &out, req, &state.active_job, |pct, label| {
+        let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_pdf_info(path: String) -> Result<PdfInfo, String> {
+    tokio::task::spawn_blocking(move || pdf_tools::get_pdf_info(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn run_images_to_pdf(
+    state: State<'_, AppConfigState>,
+    req: ImagesToPdfReq,
+) -> Result<ExportResult, String> {
+    let out = state.get_output_dir();
+    tokio::task::spawn_blocking(move || pdf_tools::images_to_pdf(&out, req))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn run_merge_pdfs(
+    state: State<'_, AppConfigState>,
+    req: MergePdfsReq,
+) -> Result<ExportResult, String> {
+    let out = state.get_output_dir();
+    tokio::task::spawn_blocking(move || pdf_tools::merge_pdfs(&out, req))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn run_split_pdf(
+    state: State<'_, AppConfigState>,
+    req: SplitPdfReq,
+) -> Result<ExportResult, String> {
+    let out = state.get_output_dir();
+    tokio::task::spawn_blocking(move || pdf_tools::split_pdf(&out, req))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -239,7 +364,7 @@ async fn run_trim_crop(
 ) -> Result<ExportResult, String> {
     let out = state.get_output_dir();
     let gpu = state.active_gpu_encoder();
-    ffmpeg::trim_crop_video(&state.bin_dir, &out, &gpu, req, |pct, label| {
+    ffmpeg::trim_crop_video(&state.bin_dir, &out, &gpu, req, &state.active_job, |pct, label| {
         let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
     })
     .await
@@ -252,7 +377,7 @@ async fn run_video_to_gif(
     req: VideoToGifReq,
 ) -> Result<ExportResult, String> {
     let out = state.get_output_dir();
-    ffmpeg::video_to_gif(&state.bin_dir, &out, req, |pct, label| {
+    ffmpeg::video_to_gif(&state.bin_dir, &out, req, &state.active_job, |pct, label| {
         let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
     })
     .await
@@ -265,7 +390,7 @@ async fn run_images_to_gif(
     req: ImagesToGifReq,
 ) -> Result<ExportResult, String> {
     let out = state.get_output_dir();
-    ffmpeg::images_to_gif(&state.bin_dir, &out, req, |pct, label| {
+    ffmpeg::images_to_gif(&state.bin_dir, &out, req, &state.active_job, |pct, label| {
         let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
     })
     .await
@@ -279,7 +404,7 @@ async fn run_discord_fit(
 ) -> Result<ExportResult, String> {
     let out = state.get_output_dir();
     let gpu = state.active_gpu_encoder();
-    ffmpeg::compress_to_target_size(&state.bin_dir, &out, &gpu, req, |pct, label| {
+    ffmpeg::compress_to_target_size(&state.bin_dir, &out, &gpu, req, &state.active_job, |pct, label| {
         let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
     })
     .await
@@ -292,7 +417,7 @@ async fn run_audio_trim(
     req: AudioTrimReq,
 ) -> Result<ExportResult, String> {
     let out = state.get_output_dir();
-    ffmpeg::trim_extract_audio(&state.bin_dir, &out, req, |pct, label| {
+    ffmpeg::trim_extract_audio(&state.bin_dir, &out, req, &state.active_job, |pct, label| {
         let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
     })
     .await
@@ -306,7 +431,7 @@ async fn run_convert_file(
 ) -> Result<ExportResult, String> {
     let out = state.get_output_dir();
     let gpu = state.active_gpu_encoder();
-    ffmpeg::convert_file(&state.bin_dir, &out, &gpu, req, |pct, label| {
+    ffmpeg::convert_file(&state.bin_dir, &out, &gpu, req, &state.active_job, |pct, label| {
         let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
     })
     .await
@@ -320,7 +445,7 @@ async fn run_merge_videos(
 ) -> Result<ExportResult, String> {
     let out = state.get_output_dir();
     let gpu = state.active_gpu_encoder();
-    ffmpeg::merge_videos(&state.bin_dir, &out, &gpu, req, |pct, label| {
+    ffmpeg::merge_videos(&state.bin_dir, &out, &gpu, req, &state.active_job, |pct, label| {
         let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
     })
     .await
@@ -333,7 +458,7 @@ async fn run_mux_audio(
     req: MuxAudioReq,
 ) -> Result<ExportResult, String> {
     let out = state.get_output_dir();
-    ffmpeg::mux_video_audio(&state.bin_dir, &out, req, |pct, label| {
+    ffmpeg::mux_video_audio(&state.bin_dir, &out, req, &state.active_job, |pct, label| {
         let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
     })
     .await
@@ -408,6 +533,17 @@ pub fn run() {
             get_app_config,
             set_use_gpu,
             download_ffmpeg,
+            download_ytdlp,
+            cancel_active_job,
+            generate_filmstrip,
+            list_monitors,
+            start_screen_record,
+            stop_screen_record,
+            run_ytdlp_download,
+            get_pdf_info,
+            run_images_to_pdf,
+            run_merge_pdfs,
+            run_split_pdf,
             pick_output_dir,
             reset_output_dir,
             open_output_dir,

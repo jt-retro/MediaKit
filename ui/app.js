@@ -4,6 +4,9 @@
 
   let activeTool = "trim";
   let ffReady = false;
+  let ytReady = false;
+  let monitors = [];
+  let convCancelled = false;
   let lastResultPath = "";
   const recentExports = [];
 
@@ -18,7 +21,10 @@
   };
   const fileNameOf = (p) => (p || "").split(/[\\/]/).pop() || "file";
   const fileStemOf = (p) => fileNameOf(p).replace(/\.[^.]+$/, "");
+  const isGifPath = (p) => /\.gif$/i.test(p);
+  const isPdfPath = (p) => /\.pdf$/i.test(p);
   const isImagePath = (p) => /\.(png|jpe?g|webp|bmp|gif|ico|jfif)$/i.test(p);
+  const isStaticImagePath = (p) => /\.(png|jpe?g|webp|bmp|ico|jfif)$/i.test(p);
 
   function toast(msg) {
     const rack = $("toastRack");
@@ -29,11 +35,28 @@
     setTimeout(() => el.remove(), 2600);
   }
 
-  function setJob(show, pct = 0, label = "Processing...") {
+  function setJob(show, pct = 0, label = "Processing...", cancelable = true) {
     $("jobBar").classList.toggle("show", show);
     $("jobLabel").textContent = label;
     $("jobPct").textContent = `${Math.round(pct)}%`;
     $("jobFill").style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    const btn = $("btnCancelJob");
+    if (btn) {
+      btn.style.display = show && cancelable ? "inline-flex" : "none";
+      if (show) btn.disabled = false;
+    }
+  }
+
+  $("btnCancelJob").onclick = async () => {
+    $("btnCancelJob").disabled = true;
+    $("jobLabel").textContent = "Cancelling...";
+    convCancelled = true;
+    try { await invoke("cancel_active_job"); } catch {}
+  };
+
+  function handleJobErr(prefix, e) {
+    if (String(e).includes("Cancelled")) toast("Job cancelled");
+    else toast(`${prefix}: ${e}`);
   }
 
   function renderExportsModal() {
@@ -122,10 +145,20 @@
     $("gpuEncText").textContent = ffReady ? friendlyGpuName(st.gpu_encoder) : "—";
   }
 
+  function updateYtUI(st) {
+    ytReady = !!(st && st.ready);
+    $("ytDot").classList.toggle("ok", ytReady);
+    $("ytText").textContent = ytReady ? "Installed" : "Not installed";
+    $("btnSettingsYt").textContent = ytReady ? "Update" : "Install";
+    $("dlSetupBanner").style.display = ytReady ? "none" : "flex";
+  }
+
   async function refreshConfig() {
     try {
       const cfg = await invoke("get_app_config");
       updateFfUI(cfg.ffmpeg);
+      updateYtUI(cfg.ytdlp);
+      if (Array.isArray(cfg.monitors)) populateMonitors(cfg.monitors);
       $("chkUseGpu").checked = cfg.use_gpu !== false;
       $("outDirPath").textContent = cfg.output_dir;
       $("outDirPath").title = cfg.output_dir;
@@ -141,7 +174,7 @@
   async function triggerDownloadFfmpeg() {
     $("btnDownloadFf").disabled = true;
     $("btnSettingsFf").disabled = true;
-    setJob(true, 1, "Downloading video engine...");
+    setJob(true, 1, "Downloading video engine...", false);
     try {
       const st = await invoke("download_ffmpeg");
       updateFfUI(st);
@@ -154,8 +187,26 @@
       $("btnSettingsFf").disabled = false;
     }
   }
+  async function triggerDownloadYtdlp() {
+    $("btnDlInstall").disabled = true;
+    $("btnSettingsYt").disabled = true;
+    setJob(true, 1, "Downloading link engine...", false);
+    try {
+      const st = await invoke("download_ytdlp");
+      updateYtUI(st);
+      toast("Link downloader installed");
+    } catch (e) {
+      toast("Install failed: " + e);
+    } finally {
+      setJob(false);
+      $("btnDlInstall").disabled = false;
+      $("btnSettingsYt").disabled = false;
+    }
+  }
   $("btnDownloadFf").onclick = triggerDownloadFfmpeg;
   $("btnSettingsFf").onclick = triggerDownloadFfmpeg;
+  $("btnDlInstall").onclick = triggerDownloadYtdlp;
+  $("btnSettingsYt").onclick = triggerDownloadYtdlp;
   $("btnOpenSettings").onclick = () => $("settingsModal").classList.add("show");
   $("btnCloseSettings").onclick = () => $("settingsModal").classList.remove("show");
   $("settingsModal").onclick = (e) => { if (e.target.id === "settingsModal") $("settingsModal").classList.remove("show"); };
@@ -179,12 +230,34 @@
 
   listen("ffmpeg-download-progress", (ev) => {
     const d = ev.payload || {};
-    setJob(true, d.pct || 0, d.label || "Downloading FFmpeg...");
+    setJob(true, d.pct || 0, d.label || "Downloading video engine...", false);
+  });
+  listen("ytdlp-download-progress", (ev) => {
+    const d = ev.payload || {};
+    setJob(true, d.pct || 0, d.label || "Downloading link engine...", false);
   });
   listen("job-progress", (ev) => {
     const d = ev.payload || {};
-    setJob(true, d.pct || 0, d.label || "Processing...");
+    setJob(true, d.pct || 0, d.label || "Processing...", true);
   });
+
+  const filmstripTokens = new WeakMap();
+  async function loadFilmstrip(imgEl, path) {
+    if (!imgEl) return;
+    const tok = (filmstripTokens.get(imgEl) || 0) + 1;
+    filmstripTokens.set(imgEl, tok);
+    imgEl.classList.remove("show");
+    imgEl.removeAttribute("src");
+    if (!ffReady || !path) return;
+    try {
+      const dataUrl = await invoke("generate_filmstrip", { path });
+      if (filmstripTokens.get(imgEl) !== tok) return;
+      if (dataUrl) {
+        imgEl.src = dataUrl;
+        imgEl.classList.add("show");
+      }
+    } catch {}
+  }
 
   // ==================== 60 FPS SMOOTH DUAL-HANDLE TIMELINE ====================
   function bindTimeline(opts) {
@@ -422,6 +495,7 @@
     $("btnTrimToDiscord").style.display = "inline-flex";
     trimVid.src = convertFileSrc(path);
     trimVid.load();
+    loadFilmstrip($("trimFilmstrip"), path);
     try {
       trimInfo = await invoke("probe_media", { path });
       $("trimMeta").style.display = "inline-block";
@@ -561,13 +635,14 @@
       const res = await invoke("run_trim_crop", { req });
       showResult(res);
       toast("Video exported!");
-    } catch (e) { toast("Export error: " + e); }
+    } catch (e) { handleJobErr("Export error", e); }
     finally { setJob(false); $("btnTrimExport").disabled = false; }
   };
 
-  // ==================== 2. GIF MAKER (EZGIF STYLE) ====================
-  let gifMode = "video", gifVidPath = "", gifVidInfo = null, gifWidth = 480, gifImgs = [];
+  // ==================== 2. GIF MAKER ====================
+  let gifMode = "video", gifVidPath = "", gifVidInfo = null, gifWidth = 480, gifImgs = [], gifIsGifInput = false;
   const gifVid = $("gifVideo");
+  const gifSrcImg = $("gifSrcImg");
   const gifTl = bindTimeline({
     track: $("gifTrack"), ruler: $("gifRuler"), range: $("gifRange"), playhead: $("gifPlayhead"),
     handleIn: $("gifHandleIn"), handleOut: $("gifHandleOut"), media: gifVid,
@@ -592,7 +667,7 @@
     $("gifResultStage").classList.remove("show");
     $("btnGifBackVid").style.display = "none";
     $("gifEmpty").style.display = (m === "video" ? !gifVidPath : !gifImgs.length) ? "flex" : "none";
-    $("gifEmptyTitle").textContent = m === "video" ? "Drop a video to turn into a crisp GIF" : "Drop 2+ images to create an animated GIF";
+    $("gifEmptyTitle").textContent = m === "video" ? "Drop a video or GIF to create & optimize" : "Drop 2+ images to create an animated GIF";
     $("btnGifExport").disabled = m === "video" ? !gifVidPath : gifImgs.length < 2;
   }
   $("gifModeSeg").addEventListener("click", (e) => { const b = e.target.closest("[data-gm]"); if (b) setGifMode(b.dataset.gm); });
@@ -600,12 +675,49 @@
   let gifPendingRange = null;
   async function loadGifVideo(path, s = null, e = null) {
     gifVidPath = path;
+    gifIsGifInput = isGifPath(path);
     gifPendingRange = (s !== null && e !== null) ? [s, e] : null;
     setGifMode("video");
-    gifVid.src = convertFileSrc(path);
-    gifVid.load();
-    try { gifVidInfo = await invoke("probe_media", { path }); } catch { gifVidInfo = null; }
+    loadFilmstrip($("gifFilmstrip"), path);
+
+    if (gifIsGifInput) {
+      gifVid.pause();
+      gifVid.removeAttribute("src");
+      gifVid.style.display = "none";
+      gifSrcImg.style.display = "block";
+      gifSrcImg.src = convertFileSrc(path) + "?t=" + Date.now();
+      $("btnGifPlay").style.display = "none";
+      $("btnGifSetIn").style.display = "none";
+      $("btnGifSetOut").style.display = "none";
+      $("btnGifExport").textContent = "Optimize / Export GIF";
+    } else {
+      gifSrcImg.style.display = "none";
+      gifSrcImg.removeAttribute("src");
+      gifVid.style.display = "block";
+      $("btnGifPlay").style.display = "inline-flex";
+      $("btnGifSetIn").style.display = "inline-flex";
+      $("btnGifSetOut").style.display = "inline-flex";
+      $("btnGifExport").textContent = "Create GIF";
+      gifVid.src = convertFileSrc(path);
+      gifVid.load();
+    }
+
+    try {
+      gifVidInfo = await invoke("probe_media", { path });
+      if (gifIsGifInput) {
+        const d = gifVidInfo.duration > 0 ? gifVidInfo.duration : 1.0;
+        gifTl.setDuration(d);
+        if (gifPendingRange) { gifTl.setRange(gifPendingRange[0], gifPendingRange[1]); gifPendingRange = null; }
+        gifCrop.render();
+      }
+    } catch { gifVidInfo = null; }
   }
+  gifSrcImg.addEventListener("load", () => {
+    if (!gifVidInfo || !gifVidInfo.width) {
+      gifVidInfo = { width: gifSrcImg.naturalWidth, height: gifSrcImg.naturalHeight, duration: gifTl.state.duration || 1 };
+    }
+    gifCrop.render();
+  });
   gifVid.addEventListener("loadedmetadata", () => {
     gifTl.setDuration(gifVid.duration || 0);
     if (!gifVidInfo) gifVidInfo = { width: gifVid.videoWidth, height: gifVid.videoHeight };
@@ -698,6 +810,7 @@
             boomerang: $("chkGifBoomerang").checked,
             top_text: $("gifTopText").value,
             bottom_text: $("gifBottomText").value,
+            white_bar_text: $("gifWhiteBarText").value,
             crop_x: useCrop ? Math.round(gifCrop.rect.x * gifVidInfo.width) : null,
             crop_y: useCrop ? Math.round(gifCrop.rect.y * gifVidInfo.height) : null,
             crop_w: useCrop ? Math.round(gifCrop.rect.w * gifVidInfo.width) : null,
@@ -725,7 +838,7 @@
       $("gifResultStage").classList.add("show");
       if (gifMode === "video") $("btnGifBackVid").style.display = "inline-flex";
       toast("GIF ready!");
-    } catch (e) { toast("GIF error: " + e); }
+    } catch (e) { handleJobErr("GIF error", e); }
     finally { setJob(false); $("btnGifExport").disabled = false; }
   };
 
@@ -782,7 +895,7 @@
   });
 
   const pickDc = async () => {
-    const list = await invoke("pick_files", { title: "Open Video for Discord Fit", multi: false, filterKind: "video" });
+    const list = await invoke("pick_files", { title: "Open Video to Compress", multi: false, filterKind: "video" });
     if (list[0]) loadDiscordVideo(list[0]);
   };
   $("btnDcOpen").onclick = pickDc;
@@ -816,14 +929,50 @@
         },
       });
       showResult(res);
-      toast("Compressed for Discord!");
-    } catch (e) { toast("Compression error: " + e); }
+      toast("Compression complete!");
+    } catch (e) { handleJobErr("Compression error", e); }
     finally { setJob(false); $("btnDcExport").disabled = false; }
   };
 
-  // ==================== 4. AUDIO STUDIO (AUDACITY INSPIRED) ====================
+  // ==================== 4. AUDIO STUDIO (WITH LIVE WEB AUDIO API EQ/GAIN) ====================
   let audPath = "", audPeaks = [];
+  let audCtx = null, audSrcNode = null, audBassNode = null, audTrebleNode = null, audGainNode = null;
   const audEl = $("audPlayer");
+
+  function ensureAudioGraph() {
+    if (audCtx) {
+      if (audCtx.state === "suspended") audCtx.resume().catch(() => {});
+      syncAudioLiveFx();
+      return;
+    }
+    try {
+      audCtx = new (window.AudioContext || window.webkitAudioContext)();
+      audSrcNode = audCtx.createMediaElementSource(audEl);
+      audBassNode = audCtx.createBiquadFilter();
+      audBassNode.type = "lowshelf";
+      audBassNode.frequency.value = 200;
+      audTrebleNode = audCtx.createBiquadFilter();
+      audTrebleNode.type = "highshelf";
+      audTrebleNode.frequency.value = 3500;
+      audGainNode = audCtx.createGain();
+      audSrcNode.connect(audBassNode);
+      audBassNode.connect(audTrebleNode);
+      audTrebleNode.connect(audGainNode);
+      audGainNode.connect(audCtx.destination);
+      syncAudioLiveFx();
+    } catch {}
+  }
+
+  function syncAudioLiveFx() {
+    if (!audCtx || !audGainNode) return;
+    const now = audCtx.currentTime;
+    const volDb = parseFloat($("audVol").value) || 0;
+    const bassDb = parseFloat($("audBass").value) || 0;
+    const trebleDb = parseFloat($("audTreble").value) || 0;
+    audGainNode.gain.setTargetAtTime(Math.pow(10, volDb / 20), now, 0.02);
+    audBassNode.gain.setTargetAtTime(bassDb, now, 0.02);
+    audTrebleNode.gain.setTargetAtTime(trebleDb, now, 0.02);
+  }
   const audTl = bindTimeline({
     track: $("audTrack"), ruler: $("audRuler"), range: $("audRange"), playhead: $("audPlayhead"),
     handleIn: $("audHandleIn"), handleOut: $("audHandleOut"), media: audEl, loopChk: $("chkAudLoop"),
@@ -924,21 +1073,22 @@
   $("audEmpty").onclick = pickAud;
   $("btnAudPlay").onclick = () => {
     if (audEl.paused) {
+      ensureAudioGraph();
       if (audEl.currentTime < audTl.state.start || audEl.currentTime >= audTl.state.end) audEl.currentTime = audTl.state.start;
       audEl.play();
     } else audEl.pause();
   };
   audEl.addEventListener("pause", () => $("btnAudPlay").textContent = "Play");
-  audEl.addEventListener("play", () => $("btnAudPlay").textContent = "Pause");
+  audEl.addEventListener("play", () => { ensureAudioGraph(); $("btnAudPlay").textContent = "Pause"; });
   $("btnAudSetIn").onclick = () => audTl.setRange(audEl.currentTime, audTl.state.end);
   $("btnAudSetOut").onclick = () => audTl.setRange(audTl.state.start, audEl.currentTime);
   $("btnAudFull").onclick = () => audTl.setRange(0, audTl.state.duration);
   $("audInNum").onchange = () => audTl.setRange(parseFloat($("audInNum").value) || 0, audTl.state.end);
   $("audOutNum").onchange = () => audTl.setRange(audTl.state.start, parseFloat($("audOutNum").value) || audTl.state.duration);
 
-  $("audVol").oninput = () => $("audVolVal").textContent = ($("audVol").value > 0 ? "+" : "") + $("audVol").value + " dB";
-  $("audBass").oninput = () => $("audBassVal").textContent = ($("audBass").value > 0 ? "+" : "") + $("audBass").value + " dB";
-  $("audTreble").oninput = () => $("audTrebleVal").textContent = ($("audTreble").value > 0 ? "+" : "") + $("audTreble").value + " dB";
+  $("audVol").oninput = () => { $("audVolVal").textContent = ($("audVol").value > 0 ? "+" : "") + $("audVol").value + " dB"; syncAudioLiveFx(); };
+  $("audBass").oninput = () => { $("audBassVal").textContent = ($("audBass").value > 0 ? "+" : "") + $("audBass").value + " dB"; syncAudioLiveFx(); };
+  $("audTreble").oninput = () => { $("audTrebleVal").textContent = ($("audTreble").value > 0 ? "+" : "") + $("audTreble").value + " dB"; syncAudioLiveFx(); };
   $("audPitch").oninput = () => $("audPitchVal").textContent = ($("audPitch").value > 0 ? "+" : "") + $("audPitch").value + " st";
   $("audFadeIn").oninput = () => $("audFadeInVal").textContent = parseFloat($("audFadeIn").value).toFixed(1) + "s";
   $("audFadeOut").oninput = () => $("audFadeOutVal").textContent = parseFloat($("audFadeOut").value).toFixed(1) + "s";
@@ -977,7 +1127,7 @@
       });
       showResult(res);
       toast("Audio exported!");
-    } catch (e) { toast("Audio error: " + e); }
+    } catch (e) { handleJobErr("Audio error", e); }
     finally { setJob(false); $("btnAudExport").disabled = false; }
   };
 
@@ -1063,7 +1213,7 @@
           });
       showResult(res);
       toast(res.message);
-    } catch (e) { toast("Error: " + e); }
+    } catch (e) { handleJobErr("Error", e); }
     finally { setJob(false); updateMergeReady(); }
   };
 
@@ -1075,6 +1225,81 @@
   let phSpaceHeld = false, phPan = null;
   let phFx = { gray: false, sepia: false, invert: false };
   let phDrawTool = "none", phDrawColor = "#ef4444", phDrawing = false, phStart = null, phSnap = null;
+  let phFloatText = null, phTextDrag = null;
+  let phFrameBg = "none", phFrameCustom = "#2b2d31";
+  let phContentOffX = 0, phContentOffY = 0;
+
+  const FRAME_BACKDROPS = {
+    slate: ["#3b3e46", "#1f2126"],
+    indigo: ["#5865f2", "#2c327a"],
+    ocean: ["#2b5876", "#1b3347"],
+    warm: ["#6b483d", "#2b2124"],
+    forest: ["#245440", "#182b24"],
+    paper: "#f2f3f5",
+    midnight: "#111214",
+  };
+
+  function wrapCanvasLines(ctx, text, maxW) {
+    const out = [];
+    for (const para of text.split(/\r?\n/)) {
+      const words = para.trim().split(/\s+/).filter(Boolean);
+      if (!words.length) continue;
+      let cur = words[0];
+      for (let i = 1; i < words.length; i++) {
+        const test = cur + " " + words[i];
+        if (ctx.measureText(test).width <= maxW) cur = test;
+        else { out.push(cur); cur = words[i]; }
+      }
+      out.push(cur);
+    }
+    return out.slice(0, 6);
+  }
+
+  function drawFloatingTextOn(ctx, ft, drawGuide) {
+    const txt = ($("phCaptionTxt").value || "").trim() || "Caption";
+    const sz = parseInt($("sDrawSize").value, 10) || 8;
+    const alpha = (parseInt($("sDrawAlpha").value, 10) || 100) / 100;
+    const fs = Math.max(22, sz * 4.5);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = `800 ${fs}px Impact, "Segoe UI", sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = Math.max(3, fs / 10);
+    ctx.strokeStyle = "#000";
+    ctx.fillStyle = phDrawColor;
+    ctx.strokeText(txt, ft.x, ft.y);
+    ctx.fillText(txt, ft.x, ft.y);
+    const m = ctx.measureText(txt);
+    ft.boxW = Math.max(40, m.width + 24);
+    ft.boxH = Math.max(32, fs * 1.25);
+    if (drawGuide) {
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = "#5865f2";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(ft.x - ft.boxW / 2, ft.y - ft.boxH / 2, ft.boxW, ft.boxH);
+    }
+    ctx.restore();
+  }
+
+  function stampFloatingText() {
+    if (!phBaseCanvas || !phFloatText) return;
+    const bctx = phBaseCanvas.getContext("2d");
+    drawFloatingTextOn(bctx, phFloatText, false);
+    phFloatText = null;
+    $("phTextActions").style.display = "none";
+    pushPhHistory();
+    renderPhoto();
+    toast("Text stamped");
+  }
+
+  function cancelFloatingText() {
+    if (!phFloatText) return;
+    phFloatText = null;
+    $("phTextActions").style.display = "none";
+    renderPhoto();
+  }
 
   const phCrop = bindCropBox($("phCropOverlay"), $("phCropBox"));
 
@@ -1268,16 +1493,21 @@
     $("btnPhRedo").disabled = phRedo.length === 0;
   }
 
-  function renderPhoto() {
+  function renderPhoto(forExport = false) {
     if (!phBaseCanvas) return;
     const w = phBaseCanvas.width, h = phBaseCanvas.height;
-    phCanvas.width = w; phCanvas.height = h;
 
     if (phCompareOrig && phHistory.length) {
+      phContentOffX = 0; phContentOffY = 0;
+      phCanvas.width = w; phCanvas.height = h;
       phCtx.clearRect(0, 0, w, h);
       phCtx.drawImage(phHistory[0], 0, 0, w, h);
       return;
     }
+
+    const work = document.createElement("canvas");
+    work.width = w; work.height = h;
+    const wctx = work.getContext("2d", { willReadFrequently: true });
 
     const br = $("sBright").value, ct = $("sCont").value, st = $("sSat").value;
     const hue = parseInt($("sHue").value, 10) || 0;
@@ -1297,37 +1527,126 @@
       phFx.invert ? "invert(100%)" : "",
     ].filter(Boolean).join(" ");
 
-    phCtx.save();
-    phCtx.clearRect(0, 0, w, h);
-    phCtx.filter = f;
-    phCtx.drawImage(phBaseCanvas, 0, 0);
-    phCtx.filter = "none";
+    wctx.save();
+    wctx.clearRect(0, 0, w, h);
+    wctx.filter = f;
+    wctx.drawImage(phBaseCanvas, 0, 0);
+    wctx.filter = "none";
 
     if (warm !== 0) {
-      phCtx.fillStyle = warm > 0 ? `rgba(255,140,40,${(warm / 250).toFixed(3)})` : `rgba(40,140,255,${(-warm / 250).toFixed(3)})`;
-      phCtx.fillRect(0, 0, w, h);
+      wctx.fillStyle = warm > 0 ? `rgba(255,140,40,${(warm / 250).toFixed(3)})` : `rgba(40,140,255,${(-warm / 250).toFixed(3)})`;
+      wctx.fillRect(0, 0, w, h);
     }
     if (vig > 0) {
-      const g = phCtx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.25, w / 2, h / 2, Math.max(w, h) * 0.72);
+      const g = wctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.25, w / 2, h / 2, Math.max(w, h) * 0.72);
       g.addColorStop(0, "rgba(0,0,0,0)");
       g.addColorStop(1, `rgba(0,0,0,${(vig / 115).toFixed(2)})`);
-      phCtx.fillStyle = g;
-      phCtx.fillRect(0, 0, w, h);
+      wctx.fillStyle = g;
+      wctx.fillRect(0, 0, w, h);
     }
-    phCtx.restore();
+    wctx.restore();
 
-    if (sharp > 0) applySharpenToCtx(phCtx, w, h, sharp);
+    if (sharp > 0) applySharpenToCtx(wctx, w, h, sharp);
     if (phActiveTab === "indexed" && $("chkIdxPreview").checked) {
-      applyIndexedColorToCtx(phCtx, w, h);
+      applyIndexedColorToCtx(wctx, w, h);
     }
+    if (phFloatText) {
+      drawFloatingTextOn(wctx, phFloatText, !forExport);
+    }
+
+    let finalCanvas = work;
+    let offX = 0, offY = 0;
+
+    if (phActiveTab !== "crop") {
+      // Optional White Top Caption Bar
+      const barTxt = ($("phWhiteBarTxt")?.value || "").trim();
+      if (barTxt) {
+        const fs = Math.round(Math.max(18, Math.min(64, finalCanvas.width * 0.056)));
+        const tmpC = document.createElement("canvas");
+        const tmpCtx = tmpC.getContext("2d");
+        tmpCtx.font = `700 ${fs}px "Segoe UI", Arial, sans-serif`;
+        const lines = wrapCanvasLines(tmpCtx, barTxt, finalCanvas.width * 0.9);
+        if (lines.length) {
+          const lineH = Math.round(fs * 1.28);
+          const padY = Math.round(fs * 0.55);
+          const barH = lines.length * lineH + padY * 2;
+          const barCanvas = document.createElement("canvas");
+          barCanvas.width = finalCanvas.width;
+          barCanvas.height = finalCanvas.height + barH;
+          const bctx = barCanvas.getContext("2d");
+          bctx.fillStyle = "#ffffff";
+          bctx.fillRect(0, 0, barCanvas.width, barH);
+          bctx.fillStyle = "#111214";
+          bctx.font = `700 ${fs}px "Segoe UI", Arial, sans-serif`;
+          bctx.textAlign = "center";
+          bctx.textBaseline = "middle";
+          lines.forEach((ln, idx) => {
+            const cy = padY + idx * lineH + lineH / 2;
+            bctx.fillText(ln, barCanvas.width / 2, cy);
+          });
+          bctx.drawImage(finalCanvas, 0, barH);
+          finalCanvas = barCanvas;
+          offY += barH;
+        }
+      }
+
+      // Optional Screenshot Beautifier Frame
+      const pad = parseInt($("sFrmPad")?.value || "0", 10) || 0;
+      const rad = parseInt($("sFrmRad")?.value || "0", 10) || 0;
+      const shad = parseInt($("sFrmShad")?.value || "0", 10) || 0;
+      if (phFrameBg !== "none" && (pad > 0 || rad > 0)) {
+        const fw = finalCanvas.width + pad * 2;
+        const fh = finalCanvas.height + pad * 2;
+        const framed = document.createElement("canvas");
+        framed.width = fw; framed.height = fh;
+        const fctx = framed.getContext("2d");
+        const spec = phFrameBg === "custom" ? phFrameCustom : FRAME_BACKDROPS[phFrameBg];
+        if (Array.isArray(spec)) {
+          const grad = fctx.createLinearGradient(0, 0, fw, fh);
+          grad.addColorStop(0, spec[0]);
+          grad.addColorStop(1, spec[1]);
+          fctx.fillStyle = grad;
+        } else {
+          fctx.fillStyle = spec || "#2b2d31";
+        }
+        fctx.fillRect(0, 0, fw, fh);
+
+        if (shad > 0) {
+          fctx.save();
+          fctx.shadowColor = `rgba(0,0,0,${(shad / 135).toFixed(2)})`;
+          fctx.shadowBlur = Math.max(12, Math.round((pad || 24) * 0.9));
+          fctx.shadowOffsetY = Math.round((pad || 24) * 0.25);
+          fctx.fillStyle = "#000";
+          roundedRectPath(fctx, pad, pad, finalCanvas.width, finalCanvas.height, rad);
+          fctx.fill();
+          fctx.restore();
+        }
+        fctx.save();
+        roundedRectPath(fctx, pad, pad, finalCanvas.width, finalCanvas.height, rad);
+        fctx.clip();
+        fctx.drawImage(finalCanvas, pad, pad);
+        fctx.restore();
+
+        finalCanvas = framed;
+        offX += pad;
+        offY += pad;
+      }
+    }
+
+    phContentOffX = offX;
+    phContentOffY = offY;
+    phCanvas.width = finalCanvas.width;
+    phCanvas.height = finalCanvas.height;
+    phCtx.clearRect(0, 0, phCanvas.width, phCanvas.height);
+    phCtx.drawImage(finalCanvas, 0, 0);
 
     $("phMeta").style.display = "inline-block";
-    $("phMeta").textContent = `${w} × ${h} px`;
+    $("phMeta").textContent = `${phCanvas.width} × ${phCanvas.height} px`;
     $("phResW").value = w;
     $("phResH").value = h;
     if (phZoom > 0) {
-      phCanvas.style.width = Math.round(w * phZoom) + "px";
-      phCanvas.style.height = Math.round(h * phZoom) + "px";
+      phCanvas.style.width = Math.round(phCanvas.width * phZoom) + "px";
+      phCanvas.style.height = Math.round(phCanvas.height * phZoom) + "px";
     }
   }
 
@@ -1341,8 +1660,8 @@
       $("btnPhZoomFit").textContent = "Fit";
     } else {
       stage.classList.add("zoomed");
-      phCanvas.style.width = Math.round(phBaseCanvas.width * phZoom) + "px";
-      phCanvas.style.height = Math.round(phBaseCanvas.height * phZoom) + "px";
+      phCanvas.style.width = Math.round(phCanvas.width * phZoom) + "px";
+      phCanvas.style.height = Math.round(phCanvas.height * phZoom) + "px";
       $("btnPhZoomFit").textContent = Math.round(phZoom * 100) + "%";
     }
     if (phActiveTab === "crop") phCrop.render();
@@ -1363,7 +1682,7 @@
     const viewY = cy - boxRect.top;
 
     if (phZoom <= 0) {
-      phZoom = oldRect.width > 0 ? (oldRect.width / phBaseCanvas.width) : 1;
+      phZoom = oldRect.width > 0 ? (oldRect.width / Math.max(1, phCanvas.width)) : 1;
     }
     phZoom = Math.max(0.2, Math.min(6.0, phZoom * (delta > 0 ? 1.2 : 1 / 1.2)));
     applyPhotoZoom();
@@ -1387,18 +1706,18 @@
 
   function updatePhotoCursor() {
     if (!phBaseCanvas) return;
-    const canLeftPan = phZoom > 0 && (phSpaceHeld || phActiveTab === "adjust" || phActiveTab === "indexed" || (phActiveTab === "draw" && phDrawTool === "none"));
+    const canLeftPan = phZoom > 0 && (phSpaceHeld || phActiveTab === "adjust" || phActiveTab === "indexed" || phActiveTab === "frame" || (phActiveTab === "draw" && phDrawTool === "none"));
     if (phPan) phCanvas.style.cursor = "grabbing";
     else if (phSpaceHeld || canLeftPan) phCanvas.style.cursor = "grab";
     else if (phActiveTab === "draw" && phDrawTool !== "none") phCanvas.style.cursor = "crosshair";
     else phCanvas.style.cursor = "default";
   }
 
-  // Pan zoomed photo: Middle-mouse drag (any tool), Space + drag (any tool), or Left-drag when Pointer / Adjust / Indexed is active
+  // Pan zoomed photo: Middle-mouse drag (any tool), Space + drag (any tool), or Left-drag when Pointer / Adjust / Indexed / Frame is active
   $("phStageBody").addEventListener("pointerdown", (e) => {
     if (!phBaseCanvas) return;
     const isMiddle = e.button === 1;
-    const isLeftPan = e.button === 0 && (phSpaceHeld || (phZoom > 0 && (phActiveTab === "adjust" || phActiveTab === "indexed" || (phActiveTab === "draw" && phDrawTool === "none"))));
+    const isLeftPan = e.button === 0 && (phSpaceHeld || (phZoom > 0 && (phActiveTab === "adjust" || phActiveTab === "indexed" || phActiveTab === "frame" || (phActiveTab === "draw" && phDrawTool === "none"))));
     if (!isMiddle && !isLeftPan) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1429,7 +1748,10 @@
     phBaseCanvas.getContext("2d").drawImage(img, 0, 0);
     phHistory = []; phRedo = [];
     phZoom = 0;
+    phFloatText = null;
+    $("phTextActions").style.display = "none";
     resetPhotoSliders(false);
+    resetFrameControls(false);
     pushPhHistory();
     $("phEmpty").style.display = "none";
     $("phCanvasStage").classList.add("show");
@@ -1513,11 +1835,73 @@
     $("phTabIndexed").style.display = phActiveTab === "indexed" ? "flex" : "none";
     $("phTabCrop").style.display = phActiveTab === "crop" ? "flex" : "none";
     $("phTabDraw").style.display = phActiveTab === "draw" ? "flex" : "none";
+    $("phTabFrame").style.display = phActiveTab === "frame" ? "flex" : "none";
     $("phCropOverlay").classList.toggle("show", phActiveTab === "crop" && !!phBaseCanvas);
     if (phActiveTab === "crop") phCrop.render();
     renderPhoto();
     updatePhotoCursor();
   });
+
+  // Frame / Screenshot Beautifier & White Caption Bar controls
+  function resetFrameControls(doRender = true) {
+    phFrameBg = "none";
+    document.querySelectorAll("#phFrameBgs .bg-swatch-grad").forEach((x) => x.classList.toggle("active", x.dataset.fb === "none"));
+    $("sFrmPad").value = 0; $("vFrmPad").textContent = "0 px";
+    $("sFrmRad").value = 14; $("vFrmRad").textContent = "14 px";
+    $("sFrmShad").value = 55; $("vFrmShad").textContent = "55%";
+    $("phWhiteBarTxt").value = "";
+    if (doRender) renderPhoto();
+  }
+  $("phWhiteBarTxt").oninput = () => renderPhoto();
+  $("phFrameBgs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-fb]");
+    if (!b) return;
+    document.querySelectorAll("#phFrameBgs .bg-swatch-grad").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    phFrameBg = b.dataset.fb;
+    if (phFrameBg !== "none" && parseInt($("sFrmPad").value, 10) === 0) {
+      $("sFrmPad").value = 48;
+      $("vFrmPad").textContent = "48 px";
+    } else if (phFrameBg === "none") {
+      $("sFrmPad").value = 0;
+      $("vFrmPad").textContent = "0 px";
+    }
+    renderPhoto();
+  });
+  $("phFrameCustomColor").oninput = () => {
+    phFrameCustom = $("phFrameCustomColor").value;
+    phFrameBg = "custom";
+    document.querySelectorAll("#phFrameBgs .bg-swatch-grad").forEach((x) => x.classList.remove("active"));
+    if (parseInt($("sFrmPad").value, 10) === 0) {
+      $("sFrmPad").value = 48;
+      $("vFrmPad").textContent = "48 px";
+    }
+    renderPhoto();
+  };
+  $("sFrmPad").oninput = () => {
+    $("vFrmPad").textContent = $("sFrmPad").value + " px";
+    if (parseInt($("sFrmPad").value, 10) > 0 && phFrameBg === "none") {
+      phFrameBg = "slate";
+      document.querySelectorAll("#phFrameBgs .bg-swatch-grad").forEach((x) => x.classList.toggle("active", x.dataset.fb === "slate"));
+    }
+    renderPhoto();
+  };
+  $("sFrmRad").oninput = () => { $("vFrmRad").textContent = $("sFrmRad").value + " px"; renderPhoto(); };
+  $("sFrmShad").oninput = () => { $("vFrmShad").textContent = $("sFrmShad").value + "%"; renderPhoto(); };
+  $("btnPhClearFrame").onclick = () => resetFrameControls(true);
+  $("btnPhApplyFrame").onclick = () => {
+    if (!phBaseCanvas) return;
+    renderPhoto(true);
+    const baked = document.createElement("canvas");
+    baked.width = phCanvas.width; baked.height = phCanvas.height;
+    baked.getContext("2d").drawImage(phCanvas, 0, 0);
+    phBaseCanvas = baked;
+    resetPhotoSliders(false);
+    resetFrameControls(false);
+    pushPhHistory();
+    renderPhoto();
+    toast("Frame applied");
+  };
 
   [["sBright", "vBright", "%"], ["sCont", "vCont", "%"], ["sSat", "vSat", "%"], ["sHue", "vHue", "°"], ["sWarm", "vWarm", ""], ["sSharp", "vSharp", "%"], ["sBlur", "vBlur", " px"], ["sVig", "vVig", "%"]].forEach(([sid, vid, unit]) => {
     $(sid).oninput = () => { $(vid).textContent = $(sid).value + unit; renderPhoto(); };
@@ -1634,17 +2018,25 @@
     b.classList.add("active");
     phDrawColor = b.dataset.c;
     $("phColorPicker").value = phDrawColor;
+    if (phFloatText) renderPhoto();
   });
   $("phColorPicker").oninput = () => {
     phDrawColor = $("phColorPicker").value;
     document.querySelectorAll("#phColors .swatch").forEach((x) => x.classList.remove("active"));
+    if (phFloatText) renderPhoto();
   };
-  $("sDrawSize").oninput = () => $("vDrawSize").textContent = $("sDrawSize").value + " px";
-  $("sDrawAlpha").oninput = () => $("vDrawAlpha").textContent = $("sDrawAlpha").value + "%";
+  $("sDrawSize").oninput = () => { $("vDrawSize").textContent = $("sDrawSize").value + " px"; if (phFloatText) renderPhoto(); };
+  $("sDrawAlpha").oninput = () => { $("vDrawAlpha").textContent = $("sDrawAlpha").value + "%"; if (phFloatText) renderPhoto(); };
+  $("phCaptionTxt").oninput = () => { if (phFloatText) renderPhoto(); };
+  $("btnPhStampText").onclick = stampFloatingText;
+  $("btnPhCancelText").onclick = cancelFloatingText;
 
   function canvasPt(e) {
     const r = phCanvas.getBoundingClientRect();
-    return { x: (e.clientX - r.left) * (phCanvas.width / r.width), y: (e.clientY - r.top) * (phCanvas.height / r.height) };
+    return {
+      x: (e.clientX - r.left) * (phCanvas.width / r.width) - phContentOffX,
+      y: (e.clientY - r.top) * (phCanvas.height / r.height) - phContentOffY,
+    };
   }
 
   // FIXED ARROW: shaft stops cleanly at the base of the arrowhead triangle so it NEVER pokes through!
@@ -1745,25 +2137,29 @@
     }
 
     if (phDrawTool === "eyedrop") {
-      const px = phCtx.getImageData(Math.floor(pt.x), Math.floor(pt.y), 1, 1).data;
+      const px = phCtx.getImageData(Math.floor(pt.x + phContentOffX), Math.floor(pt.y + phContentOffY), 1, 1).data;
       const hex = "#" + [px[0], px[1], px[2]].map((n) => n.toString(16).padStart(2, "0")).join("");
       phDrawColor = hex;
       $("phColorPicker").value = hex;
+      if (phFloatText) renderPhoto();
       toast(`Picked color ${hex.toUpperCase()}`);
       return;
     }
 
     if (phDrawTool === "text") {
-      const txt = $("phCaptionTxt").value.trim() || "Caption";
-      const fs = Math.max(22, sz * 4.5);
-      bctx.save();
-      bctx.globalAlpha = alpha;
-      bctx.font = `800 ${fs}px Impact, "Segoe UI", sans-serif`;
-      bctx.textAlign = "center"; bctx.textBaseline = "middle";
-      bctx.lineWidth = Math.max(3, fs / 10); bctx.strokeStyle = "#000"; bctx.fillStyle = phDrawColor;
-      bctx.strokeText(txt, pt.x, pt.y); bctx.fillText(txt, pt.x, pt.y);
-      bctx.restore();
-      pushPhHistory(); renderPhoto();
+      if (
+        phFloatText &&
+        Math.abs(pt.x - phFloatText.x) <= (phFloatText.boxW || 120) / 2 + 12 &&
+        Math.abs(pt.y - phFloatText.y) <= (phFloatText.boxH || 60) / 2 + 12
+      ) {
+        phTextDrag = { dx: pt.x - phFloatText.x, dy: pt.y - phFloatText.y };
+      } else {
+        phFloatText = { x: pt.x, y: pt.y, boxW: 120, boxH: 48 };
+        phTextDrag = { dx: 0, dy: 0 };
+        $("phTextActions").style.display = "flex";
+      }
+      phCanvas.setPointerCapture(e.pointerId);
+      renderPhoto();
       return;
     }
 
@@ -1782,6 +2178,13 @@
   });
 
   phCanvas.addEventListener("pointermove", (e) => {
+    if (phTextDrag && phFloatText && phBaseCanvas) {
+      const pt = canvasPt(e);
+      phFloatText.x = Math.max(0, Math.min(phBaseCanvas.width, pt.x - phTextDrag.dx));
+      phFloatText.y = Math.max(0, Math.min(phBaseCanvas.height, pt.y - phTextDrag.dy));
+      renderPhoto();
+      return;
+    }
     if (!phDrawing || !phBaseCanvas) return;
     const pt = canvasPt(e);
     const sz = parseInt($("sDrawSize").value, 10) || 8;
@@ -1817,6 +2220,7 @@
     }
   });
   window.addEventListener("pointerup", () => {
+    if (phTextDrag) phTextDrag = null;
     if (phDrawing) {
       if (phDrawTool === "brush" && phBaseCanvas) phBaseCanvas.getContext("2d").restore();
       phDrawing = false;
@@ -1830,14 +2234,20 @@
   }
   $("btnPhCopy").onclick = async () => {
     if (!phBaseCanvas) return;
-    await invoke("copy_canvas_image", { dataB64: phCanvas.toDataURL("image/png") });
+    renderPhoto(true);
+    const dataB64 = phCanvas.toDataURL("image/png");
+    renderPhoto(false);
+    await invoke("copy_canvas_image", { dataB64 });
     toast("Copied image to clipboard");
   };
   $("btnPhSave").onclick = async () => {
     if (!phBaseCanvas) return;
     const ext = $("phFmt").value;
+    renderPhoto(true);
+    const dataB64 = exportCanvasDataUrl(phCanvas, ext);
+    renderPhoto(false);
     const res = await invoke("save_canvas_image", {
-      dataB64: exportCanvasDataUrl(phCanvas, ext),
+      dataB64,
       stem: phName + "_edited",
       ext,
       copyClipboard: false,
@@ -2186,6 +2596,7 @@
   $("btnConvRun").onclick = async () => {
     if (!convQueue.length) return;
     $("btnConvRun").disabled = true;
+    convCancelled = false;
     const fmt = $("convFmt").value;
     const quality = $("convQual").value;
     const maxH = parseInt($("convMaxH").value, 10) || 0;
@@ -2194,6 +2605,7 @@
     const isImgTarget = ["png", "jpg", "webp", "bmp", "ico"].includes(fmt);
 
     const runOne = async (it) => {
+      if (convCancelled) return;
       it.badge = "Converting..."; it.status = ""; renderConvList();
       try {
         const res = await invoke("run_convert_file", {
@@ -2206,25 +2618,393 @@
         doneCount++;
       } catch (e) {
         it.status = "err";
-        it.badge = "Error";
+        it.badge = String(e).includes("Cancelled") ? "Cancelled" : "Error";
         it.detail = String(e);
       }
       renderConvList();
     };
 
     if (isImgTarget && convQueue.length > 1) {
-      // Parallel batch image conversion across CPU cores!
-      setJob(true, 15, `Converting ${convQueue.length} images in parallel...`);
+      setJob(true, 15, `Converting ${convQueue.length} images in parallel...`, false);
       await Promise.all(convQueue.map(runOne));
     } else {
       for (let i = 0; i < convQueue.length; i++) {
-        setJob(true, Math.round((i / convQueue.length) * 100), `Converting ${convQueue[i].name} (${i + 1}/${convQueue.length})...`);
+        if (convCancelled) break;
+        setJob(true, Math.round((i / convQueue.length) * 100), `Converting ${convQueue[i].name} (${i + 1}/${convQueue.length})...`, true);
         await runOne(convQueue[i]);
       }
     }
     setJob(false);
     $("btnConvRun").disabled = false;
-    toast(`Converted ${doneCount}/${convQueue.length} files`);
+    toast(convCancelled ? `Cancelled (${doneCount} completed)` : `Converted ${doneCount}/${convQueue.length} files`);
+  };
+
+  // ==================== 8. SCREEN & REGION RECORDER ====================
+  let recMode = "monitor", recFps = 30, recActive = false, recTimerId = null, recStartedMs = 0, recLastPath = "";
+
+  function populateMonitors(list) {
+    monitors = Array.isArray(list) ? list : [];
+    const sel = $("recMonitorSel");
+    if (!monitors.length) {
+      sel.innerHTML = `<option value="0">Primary Display (1920×1080)</option>`;
+    } else {
+      sel.innerHTML = monitors.map((m, i) => `<option value="${i}">${esc(m.label)}</option>`).join("");
+    }
+    syncRecMonitorDefaults();
+  }
+
+  function selectedMonitor() {
+    const idx = parseInt($("recMonitorSel").value, 10) || 0;
+    return monitors[idx] || { x: 0, y: 0, width: 1920, height: 1080, label: "Primary Display (1920×1080)" };
+  }
+
+  function syncRecMonitorDefaults() {
+    const m = selectedMonitor();
+    if (recMode === "region") {
+      const rw = Math.min(1280, m.width);
+      const rh = Math.min(720, m.height);
+      $("recW").value = rw;
+      $("recH").value = rh;
+      $("recX").value = m.x + Math.round((m.width - rw) / 2);
+      $("recY").value = m.y + Math.round((m.height - rh) / 2);
+    }
+    updateRecSummary();
+  }
+
+  function currentRecGeometry() {
+    const m = selectedMonitor();
+    if (recMode === "monitor") {
+      return { x: m.x, y: m.y, width: m.width, height: m.height };
+    }
+    return {
+      x: parseInt($("recX").value, 10) || 0,
+      y: parseInt($("recY").value, 10) || 0,
+      width: Math.max(64, parseInt($("recW").value, 10) || 1280),
+      height: Math.max(64, parseInt($("recH").value, 10) || 720),
+    };
+  }
+
+  function updateRecSummary() {
+    if (recActive) return;
+    const g = currentRecGeometry();
+    const label = recMode === "monitor" ? selectedMonitor().label : `Region ${g.width}×${g.height} at (${g.x}, ${g.y})`;
+    $("recSummaryText").textContent = `${label} · ${recFps} fps`;
+  }
+
+  function setRecActiveUI(on) {
+    recActive = on;
+    $("recDot").classList.toggle("live", on);
+    $("recStatusChip").textContent = on ? "Recording" : "Ready";
+    ["btnRecToggleMain", "btnRecToggleFoot"].forEach((id) => {
+      const b = $(id);
+      b.textContent = on ? "Stop Recording" : "Start Recording";
+      b.classList.toggle("btn-danger", on);
+      b.classList.toggle("btn-primary", !on);
+    });
+    if (on) {
+      recStartedMs = Date.now();
+      $("recTimerText").textContent = "00:00.0";
+      $("recSummaryText").textContent = "Recording in progress — press Stop Recording when finished.";
+      recTimerId = setInterval(() => {
+        $("recTimerText").textContent = fmtTime((Date.now() - recStartedMs) / 1000);
+      }, 100);
+    } else {
+      if (recTimerId) { clearInterval(recTimerId); recTimerId = null; }
+      updateRecSummary();
+    }
+  }
+
+  $("recModeSeg").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-rm]");
+    if (!b || recActive) return;
+    recMode = b.dataset.rm;
+    document.querySelectorAll("#recModeSeg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+    $("recRegionBox").style.display = recMode === "region" ? "flex" : "none";
+    syncRecMonitorDefaults();
+  });
+  $("recMonitorSel").onchange = syncRecMonitorDefaults;
+  $("btnRecRefreshMon").onclick = async () => {
+    try {
+      const list = await invoke("list_monitors");
+      populateMonitors(list);
+      toast(`Found ${list.length} display(s)`);
+    } catch {}
+  };
+  ["recX", "recY", "recW", "recH"].forEach((id) => { $(id).oninput = updateRecSummary; });
+  $("recSizePresets").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-rw]");
+    if (!b) return;
+    const m = selectedMonitor();
+    const w = Math.min(parseInt(b.dataset.rw, 10), m.width);
+    const h = Math.min(parseInt(b.dataset.rh, 10), m.height);
+    $("recW").value = w;
+    $("recH").value = h;
+    $("recX").value = m.x + Math.round((m.width - w) / 2);
+    $("recY").value = m.y + Math.round((m.height - h) / 2);
+    updateRecSummary();
+  });
+  $("recFpsGrid").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-rfps]");
+    if (!b || recActive) return;
+    document.querySelectorAll("#recFpsGrid .chip").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    recFps = parseInt(b.dataset.rfps, 10) || 30;
+    updateRecSummary();
+  });
+
+  async function toggleRecording() {
+    if (!recActive) {
+      if (!ffReady) { toast("Install the video engine first"); return; }
+      const g = currentRecGeometry();
+      $("btnRecToggleMain").disabled = true;
+      $("btnRecToggleFoot").disabled = true;
+      try {
+        await invoke("start_screen_record", {
+          req: { x: g.x, y: g.y, width: g.width, height: g.height, fps: recFps },
+        });
+        $("recPreviewWrap").classList.remove("show");
+        setRecActiveUI(true);
+      } catch (e) {
+        toast("Recorder error: " + e);
+      } finally {
+        $("btnRecToggleMain").disabled = false;
+        $("btnRecToggleFoot").disabled = false;
+      }
+    } else {
+      $("btnRecToggleMain").disabled = true;
+      $("btnRecToggleFoot").disabled = true;
+      $("recStatusChip").textContent = "Finalizing...";
+      try {
+        const res = await invoke("stop_screen_record");
+        setRecActiveUI(false);
+        recLastPath = res.output_path;
+        showResult(res);
+        $("recPreviewVid").src = convertFileSrc(res.output_path) + "?t=" + Date.now();
+        $("recPreviewVid").load();
+        $("recPreviewWrap").classList.add("show");
+        $("btnRecToTrim").style.display = "inline-flex";
+        $("btnRecToGif").style.display = "inline-flex";
+        $("btnRecToCompress").style.display = "inline-flex";
+        toast("Recording saved!");
+      } catch (e) {
+        setRecActiveUI(false);
+        toast("Stop error: " + e);
+      } finally {
+        $("btnRecToggleMain").disabled = false;
+        $("btnRecToggleFoot").disabled = false;
+      }
+    }
+  }
+  $("btnRecToggleMain").onclick = toggleRecording;
+  $("btnRecToggleFoot").onclick = toggleRecording;
+  $("btnRecToTrim").onclick = () => { if (recLastPath) { switchTool("trim"); loadTrimVideo(recLastPath); } };
+  $("btnRecToGif").onclick = () => { if (recLastPath) { switchTool("gif"); loadGifVideo(recLastPath); } };
+  $("btnRecToCompress").onclick = () => { if (recLastPath) { switchTool("discord"); loadDiscordVideo(recLastPath); } };
+
+  // ==================== 9. MEDIA LINK DOWNLOADER ====================
+  let dlPreset = "best_mp4", dlLastPath = "";
+
+  $("dlPresets").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-dlp]");
+    if (!b) return;
+    document.querySelectorAll("#dlPresets .discord-preset").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    dlPreset = b.dataset.dlp;
+  });
+  $("btnDlPaste").onclick = async () => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (txt) $("dlUrlInput").value = txt.trim();
+    } catch { toast("Use Ctrl+V to paste link"); }
+  };
+
+  async function runLinkDownload() {
+    const url = ($("dlUrlInput").value || "").trim();
+    if (!url) { toast("Paste a media link first"); return; }
+    if (!ytReady) {
+      await triggerDownloadYtdlp();
+      if (!ytReady) return;
+    }
+    $("btnDlRun").disabled = true;
+    setJob(true, 2, "Fetching media info...", true);
+    try {
+      const res = await invoke("run_ytdlp_download", {
+        req: { url, preset: dlPreset },
+      });
+      dlLastPath = res.output_path;
+      showResult(res);
+      $("dlResName").textContent = res.filename;
+      $("dlResMeta").textContent = fmtSize(res.size);
+      $("dlResultBox").style.display = "flex";
+      const isAudioOnly = /\.(mp3|wav|flac|m4a|ogg|opus)$/i.test(res.output_path);
+      $("btnDlToTrim").style.display = isAudioOnly ? "none" : "inline-flex";
+      $("btnDlToGif").style.display = isAudioOnly ? "none" : "inline-flex";
+      $("btnDlToCompress").style.display = isAudioOnly ? "none" : "inline-flex";
+      toast("Download complete!");
+    } catch (e) {
+      handleJobErr("Download error", e);
+    } finally {
+      setJob(false);
+      $("btnDlRun").disabled = false;
+    }
+  }
+  $("btnDlRun").onclick = runLinkDownload;
+  $("dlUrlInput").addEventListener("keydown", (e) => { if (e.key === "Enter") runLinkDownload(); });
+  $("btnDlReveal").onclick = () => { if (dlLastPath) invoke("reveal_file", { path: dlLastPath }); };
+  $("btnDlToTrim").onclick = () => { if (dlLastPath) { switchTool("trim"); loadTrimVideo(dlLastPath); } };
+  $("btnDlToGif").onclick = () => { if (dlLastPath) { switchTool("gif"); loadGifVideo(dlLastPath); } };
+  $("btnDlToCompress").onclick = () => { if (dlLastPath) { switchTool("discord"); loadDiscordVideo(dlLastPath); } };
+  $("btnDlToAudio").onclick = () => { if (dlLastPath) { switchTool("audio"); loadAudioFile(dlLastPath); } };
+
+  // ==================== 10. PDF TOOLS ====================
+  let pdfMode = "img2pdf", pdfItems = []; // items: { path, name, pages, size }
+
+  function setPdfMode(m) {
+    pdfMode = m;
+    pdfItems = [];
+    document.querySelectorAll("#pdfModeSeg .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.pm === m));
+    $("pdfImgOpts").style.display = m === "img2pdf" ? "flex" : "none";
+    $("pdfMergeOpts").style.display = m === "merge" ? "flex" : "none";
+    $("pdfSplitOpts").style.display = m === "split" ? "flex" : "none";
+    $("pdfEmptyTitle").textContent = m === "img2pdf"
+      ? "Drop images to combine into a PDF"
+      : m === "merge"
+        ? "Drop 2 or more PDFs to merge"
+        : "Drop a PDF to split or extract pages";
+    $("pdfEmptySub").textContent = m === "img2pdf"
+      ? "PNG, JPG, WebP, BMP — reorder pages before exporting"
+      : m === "merge"
+        ? "Combine multiple PDF documents in order"
+        : "Extract page ranges like 1-3, 5, 8-10";
+    $("btnPdfRun").textContent = m === "img2pdf" ? "Create PDF" : m === "merge" ? "Merge PDFs" : "Extract Pages";
+    renderPdfList();
+  }
+  $("pdfModeSeg").addEventListener("click", (e) => { const b = e.target.closest("[data-pm]"); if (b) setPdfMode(b.dataset.pm); });
+
+  function renderPdfList() {
+    const has = pdfItems.length > 0;
+    $("pdfEmpty").style.display = has ? "none" : "flex";
+    $("pdfList").classList.toggle("show", has);
+    $("pdfList").innerHTML = pdfItems.map((it, i) => `
+      <div class="conv-row">
+        <div style="min-width:0;flex:1">
+          <div class="conv-name">${i + 1}. ${esc(it.name)}</div>
+          <div class="conv-sub">${it.pages ? `${it.pages} page(s) · ${fmtSize(it.size)}` : esc(it.path)}</div>
+        </div>
+        <div class="row">
+          ${pdfMode !== "split" && i > 0 ? `<button class="btn btn-sm" data-pup="${i}">↑</button>` : ""}
+          ${pdfMode !== "split" && i < pdfItems.length - 1 ? `<button class="btn btn-sm" data-pdn="${i}">↓</button>` : ""}
+          <button class="btn btn-sm" data-pdel="${i}">×</button>
+        </div>
+      </div>
+    `).join("");
+
+    if (pdfMode === "img2pdf") {
+      $("btnPdfRun").disabled = pdfItems.length < 1;
+    } else if (pdfMode === "merge") {
+      const total = pdfItems.reduce((acc, x) => acc + (x.pages || 0), 0);
+      $("pdfMergeSummary").innerHTML = pdfItems.length
+        ? `<div><b>${pdfItems.length}</b> PDF file(s) · <b>${total}</b> total pages</div>`
+        : `<div>Add 2 or more PDF files and arrange their order using the arrows.</div>`;
+      $("btnPdfRun").disabled = pdfItems.length < 2;
+    } else {
+      const it = pdfItems[0];
+      $("pdfSplitSummary").innerHTML = it
+        ? `<div><b>${esc(it.name)}</b></div><div>Total pages: <b>${it.pages}</b> · Size: <b>${fmtSize(it.size)}</b></div>`
+        : `<div>Select a PDF file to view total pages and extract specific ranges.</div>`;
+      $("btnPdfRun").disabled = !it;
+    }
+  }
+
+  async function addPdfPaths(paths) {
+    if (pdfMode === "img2pdf") {
+      const imgs = paths.filter(isStaticImagePath);
+      if (!imgs.length) { toast("Drop image files (PNG, JPG, WebP, BMP)"); return; }
+      imgs.forEach((p) => pdfItems.push({ path: p, name: fileNameOf(p), pages: 0, size: 0 }));
+      renderPdfList();
+    } else {
+      const pdfs = paths.filter(isPdfPath);
+      if (!pdfs.length) { toast("Drop PDF files (.pdf)"); return; }
+      const list = pdfMode === "split" ? [pdfs[0]] : pdfs;
+      if (pdfMode === "split") pdfItems = [];
+      for (const p of list) {
+        try {
+          const info = await invoke("get_pdf_info", { path: p });
+          pdfItems.push({ path: p, name: info.filename, pages: info.pages, size: info.size });
+        } catch (e) {
+          toast("Invalid PDF: " + e);
+        }
+      }
+      if (pdfMode === "split" && pdfItems[0] && !$("pdfSplitSpec").value.trim()) {
+        $("pdfSplitSpec").value = pdfItems[0].pages > 1 ? `1-${Math.ceil(pdfItems[0].pages / 2)}` : "1";
+      }
+      renderPdfList();
+    }
+  }
+
+  const pickPdf = async () => {
+    const isImg = pdfMode === "img2pdf";
+    const list = await invoke("pick_files", {
+      title: isImg ? "Select Images for PDF" : "Select PDF File(s)",
+      multi: pdfMode !== "split",
+      filterKind: isImg ? "image" : "pdf",
+    });
+    if (list.length) await addPdfPaths(list);
+  };
+  $("btnPdfAdd").onclick = pickPdf;
+  $("pdfEmpty").onclick = pickPdf;
+  $("btnPdfClear").onclick = () => { pdfItems = []; renderPdfList(); };
+  $("sPdfMargin").oninput = () => $("vPdfMargin").textContent = $("sPdfMargin").value + " pt";
+  $("pdfList").addEventListener("click", (e) => {
+    const up = e.target.closest("[data-pup]");
+    if (up) { const i = Number(up.dataset.pup); [pdfItems[i - 1], pdfItems[i]] = [pdfItems[i], pdfItems[i - 1]]; renderPdfList(); return; }
+    const dn = e.target.closest("[data-pdn]");
+    if (dn) { const i = Number(dn.dataset.pdn); [pdfItems[i + 1], pdfItems[i]] = [pdfItems[i], pdfItems[i + 1]]; renderPdfList(); return; }
+    const del = e.target.closest("[data-pdel]");
+    if (del) { pdfItems.splice(Number(del.dataset.pdel), 1); renderPdfList(); }
+  });
+  $("pdfSplitQuick").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-psq]");
+    if (!b || !pdfItems[0]) return;
+    const n = pdfItems[0].pages || 1;
+    const mid = Math.max(1, Math.floor(n / 2));
+    const kind = b.dataset.psq;
+    if (kind === "first") $("pdfSplitSpec").value = mid > 1 ? `1-${mid}` : "1";
+    else if (kind === "second") $("pdfSplitSpec").value = mid < n ? `${mid + 1}-${n}` : `${n}`;
+    else if (kind === "odd") $("pdfSplitSpec").value = Array.from({ length: n }, (_, i) => i + 1).filter((x) => x % 2 === 1).join(", ");
+    else if (kind === "even") $("pdfSplitSpec").value = Array.from({ length: n }, (_, i) => i + 1).filter((x) => x % 2 === 0).join(", ") || "1";
+  });
+
+  $("btnPdfRun").onclick = async () => {
+    $("btnPdfRun").disabled = true;
+    setJob(true, 30, "Processing PDF...", false);
+    try {
+      let res;
+      if (pdfMode === "img2pdf") {
+        res = await invoke("run_images_to_pdf", {
+          req: {
+            image_paths: pdfItems.map((x) => x.path),
+            page_size: $("pdfPageSize").value,
+            margin: parseFloat($("sPdfMargin").value) || 0,
+          },
+        });
+      } else if (pdfMode === "merge") {
+        res = await invoke("run_merge_pdfs", {
+          req: { pdf_paths: pdfItems.map((x) => x.path) },
+        });
+      } else {
+        res = await invoke("run_split_pdf", {
+          req: { pdf_path: pdfItems[0].path, page_spec: $("pdfSplitSpec").value },
+        });
+      }
+      showResult(res);
+      toast(res.message);
+    } catch (e) {
+      toast("PDF error: " + e);
+    } finally {
+      setJob(false);
+      renderPdfList();
+    }
   };
 
   // ==================== GLOBAL DRAG & DROP + KEYBOARD + CLIPBOARD PASTE ====================
@@ -2234,7 +3014,8 @@
     if (!paths.length) return;
     if (activeTool === "trim") loadTrimVideo(paths[0]);
     else if (activeTool === "gif") {
-      if (paths.length > 1 || isImagePath(paths[0])) { setGifMode("images"); gifImgs.push(...paths.filter(isImagePath)); renderGifImgStrip(); }
+      if (paths.length === 1 && isGifPath(paths[0])) loadGifVideo(paths[0]);
+      else if (paths.length > 1 || isStaticImagePath(paths[0])) { setGifMode("images"); gifImgs.push(...paths.filter(isImagePath)); renderGifImgStrip(); }
       else loadGifVideo(paths[0]);
     } else if (activeTool === "discord") loadDiscordVideo(paths[0]);
     else if (activeTool === "audio") loadAudioFile(paths[0]);
@@ -2251,6 +3032,7 @@
     else if (activeTool === "photo") { if (isImagePath(paths[0])) loadPhotoPath(paths[0]); else toast("Drop an image file"); }
     else if (activeTool === "collage") addCollagePaths(paths);
     else if (activeTool === "convert") addConvPaths(paths);
+    else if (activeTool === "pdf") addPdfPaths(paths);
   });
 
   window.addEventListener("paste", (e) => {
@@ -2272,6 +3054,18 @@
   });
 
   window.addEventListener("keydown", (e) => {
+    if (activeTool === "photo" && phFloatText) {
+      if (e.key === "Enter" && document.activeElement?.tagName.toLowerCase() !== "textarea") {
+        e.preventDefault();
+        stampFloatingText();
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cancelFloatingText();
+        return;
+      }
+    }
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     if (tag === "input" || tag === "textarea" || tag === "select") return;
     if (activeTool === "trim" && trimPath) {

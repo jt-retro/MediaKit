@@ -2,16 +2,99 @@ use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use crate::win_native::CREATE_NO_WINDOW;
 
 const FFMPEG_ZIP_URL: &str =
     "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+const YTDLP_EXE_URL: &str =
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+
+#[derive(Default)]
+struct ActiveJobInner {
+    pid: Option<u32>,
+    cancelled: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct ActiveJobTracker {
+    inner: Arc<Mutex<ActiveJobInner>>,
+}
+
+impl ActiveJobTracker {
+    pub fn reset(&self) {
+        let mut g = self.inner.lock().unwrap();
+        g.pid = None;
+        g.cancelled = false;
+    }
+
+    pub fn set_pid(&self, pid: Option<u32>) {
+        let mut g = self.inner.lock().unwrap();
+        g.pid = pid;
+    }
+
+    pub fn clear_pid(&self) {
+        let mut g = self.inner.lock().unwrap();
+        g.pid = None;
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.lock().unwrap().cancelled
+    }
+
+    pub fn cancel(&self) -> bool {
+        let pid = {
+            let mut g = self.inner.lock().unwrap();
+            g.cancelled = true;
+            g.pid.take()
+        };
+        if let Some(p) = pid {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &p.to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct YtdlpStatus {
+    pub ready: bool,
+    pub ytdlp_path: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct YtdlpDownloadReq {
+    pub url: String,
+    pub preset: String, // "best_mp4", "1080p", "720p", "mp3", "wav"
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ScreenRecordReq {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+pub struct ActiveRecorder {
+    pub child: tokio::process::Child,
+    pub stdin: Option<tokio::process::ChildStdin>,
+    pub output_path: PathBuf,
+    pub started_at: Instant,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FfmpegStatus {
@@ -79,6 +162,8 @@ pub struct VideoToGifReq {
     pub boomerang: bool,
     pub top_text: String,
     pub bottom_text: String,
+    #[serde(default)]
+    pub white_bar_text: String,
     pub crop_x: Option<u32>,
     pub crop_y: Option<u32>,
     pub crop_w: Option<u32>,
@@ -550,11 +635,15 @@ pub async fn run_ffmpeg_progress<F>(
     pct_offset: u32,
     pct_span: u32,
     label: &str,
+    tracker: &ActiveJobTracker,
     mut on_progress: F,
 ) -> Result<(), String>
 where
     F: FnMut(u32, String),
 {
+    if tracker.is_cancelled() {
+        return Err("Cancelled".to_string());
+    }
     let mut full_args = vec![
         "-y".to_string(),
         "-hide_banner".to_string(),
@@ -574,11 +663,15 @@ where
         .spawn()
         .map_err(|e| format!("Failed to launch FFmpeg: {e}"))?;
 
+    tracker.set_pid(child.id());
     on_progress(pct_offset, label.to_string());
 
     if let Some(stdout) = child.stdout.take() {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            if tracker.is_cancelled() {
+                break;
+            }
             if let Some(us_str) = line.strip_prefix("out_time_us=") {
                 if let Ok(us) = us_str.trim().parse::<f64>() {
                     if expected_duration > 0.05 {
@@ -592,15 +685,139 @@ where
     }
 
     let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    tracker.clear_pid();
+    if tracker.is_cancelled() {
+        return Err("Cancelled".to_string());
+    }
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if err.is_empty() {
-            "FFmpeg processing failed".to_string()
+            "Processing failed".to_string()
         } else {
             err
         });
     }
     Ok(())
+}
+
+pub async fn generate_filmstrip(bin_dir: &Path, input_path: &str) -> Result<String, String> {
+    let st = locate_ffmpeg(bin_dir);
+    if !st.ready {
+        return Err("Video engine not ready".to_string());
+    }
+    let info = probe_media(bin_dir, input_path).await?;
+    if !info.has_video || info.duration <= 0.05 {
+        return Err("No timeline video".to_string());
+    }
+
+    let count: usize = 12;
+    let is_gif = Path::new(input_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("gif"))
+        .unwrap_or(false);
+
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+    ];
+
+    if info.duration <= 15.0 || is_gif {
+        let rate = (count as f64) / info.duration.max(0.2);
+        args.extend([
+            "-i".into(),
+            input_path.to_string(),
+            "-vf".into(),
+            format!(
+                "fps={rate:.4},scale=144:80:force_original_aspect_ratio=increase,crop=144:80,tile={count}x1"
+            ),
+            "-frames:v".into(),
+            "1".into(),
+            "-q:v".into(),
+            "6".into(),
+            "-f".into(),
+            "image2pipe".into(),
+            "-vcodec".into(),
+            "mjpeg".into(),
+            "pipe:1".into(),
+        ]);
+    } else {
+        for i in 0..count {
+            let t = info.duration * ((i as f64) + 0.5) / (count as f64);
+            args.extend([
+                "-ss".into(),
+                format!("{t:.3}"),
+                "-noaccurate_seek".into(),
+                "-i".into(),
+                input_path.to_string(),
+            ]);
+        }
+        let mut fc = String::new();
+        let mut inputs = String::new();
+        for i in 0..count {
+            fc.push_str(&format!(
+                "[{i}:v]scale=144:80:force_original_aspect_ratio=increase,crop=144:80,setsar=1[v{i}];"
+            ));
+            inputs.push_str(&format!("[v{i}]"));
+        }
+        fc.push_str(&format!("{inputs}hstack=inputs={count}[out]"));
+        args.extend([
+            "-filter_complex".into(),
+            fc,
+            "-map".into(),
+            "[out]".into(),
+            "-frames:v".into(),
+            "1".into(),
+            "-q:v".into(),
+            "6".into(),
+            "-f".into(),
+            "image2pipe".into(),
+            "-vcodec".into(),
+            "mjpeg".into(),
+            "pipe:1".into(),
+        ]);
+    }
+
+    let out = Command::new(&st.ffmpeg_path)
+        .args(&args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err("Filmstrip generation failed".to_string());
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&out.stdout);
+    Ok(format!("data:image/jpeg;base64,{b64}"))
+}
+
+fn wrap_caption_lines(text: &str, max_chars: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for para in text.lines() {
+        let mut cur = String::new();
+        for word in para.split_whitespace() {
+            if cur.is_empty() {
+                cur.push_str(word);
+            } else if cur.chars().count() + 1 + word.chars().count() <= max_chars {
+                cur.push(' ');
+                cur.push_str(word);
+            } else {
+                lines.push(cur);
+                cur = word.to_string();
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+    }
+    if lines.len() > 5 {
+        lines.truncate(5);
+    }
+    lines
 }
 
 fn atempo_chain(speed: f64) -> String {
@@ -630,14 +847,16 @@ pub async fn trim_crop_video<F>(
     out_dir: &Path,
     gpu_enc: &str,
     req: TrimCropReq,
+    tracker: &ActiveJobTracker,
     mut on_progress: F,
 ) -> Result<ExportResult, String>
 where
     F: FnMut(u32, String),
 {
+    tracker.reset();
     let st = locate_ffmpeg(bin_dir);
     if !st.ready {
-        return Err("FFmpeg is not downloaded yet".to_string());
+        return Err("Video engine is not installed yet".to_string());
     }
     let in_path = Path::new(&req.input_path);
     let orig_size = fs::metadata(in_path).map(|m| m.len()).unwrap_or(0);
@@ -733,7 +952,10 @@ where
     }
     args.push(out_path.to_string_lossy().to_string());
 
-    run_ffmpeg_progress(&st.ffmpeg_path, &args, dur, 5, 92, "Exporting video...", &mut on_progress).await?;
+    if let Err(e) = run_ffmpeg_progress(&st.ffmpeg_path, &args, dur, 5, 92, "Exporting video...", tracker, &mut on_progress).await {
+        let _ = fs::remove_file(&out_path);
+        return Err(e);
+    }
     on_progress(100, "Done!".to_string());
     let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
     Ok(ExportResult {
@@ -750,19 +972,30 @@ pub async fn video_to_gif<F>(
     bin_dir: &Path,
     out_dir: &Path,
     req: VideoToGifReq,
+    tracker: &ActiveJobTracker,
     mut on_progress: F,
 ) -> Result<ExportResult, String>
 where
     F: FnMut(u32, String),
 {
+    tracker.reset();
     let st = locate_ffmpeg(bin_dir);
     if !st.ready {
-        return Err("FFmpeg is not downloaded yet".to_string());
+        return Err("Video engine is not installed yet".to_string());
     }
     let in_path = Path::new(&req.input_path);
     let orig_size = fs::metadata(in_path).map(|m| m.len()).unwrap_or(0);
     let stem = in_path.file_stem().and_then(|s| s.to_str()).unwrap_or("clip");
     let out_path = unique_output_path(out_dir, stem, "gif", "gif");
+
+    let is_gif_input = in_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("gif"))
+        .unwrap_or(false);
+    let probe = probe_media(bin_dir, &req.input_path).await.ok();
+    let src_width = probe.as_ref().map(|i| i.width).unwrap_or(480);
+    let src_dur = probe.as_ref().map(|i| i.duration).unwrap_or(0.0);
 
     let speed = if req.speed <= 0.0 { 1.0 } else { req.speed.clamp(0.25, 4.0) };
     let base_dur = (req.end - req.start).max(0.2) / speed;
@@ -776,9 +1009,27 @@ where
     } else {
         "C\\:/Windows/Fonts/arialbd.ttf"
     };
+    let bar_font_path = if Path::new("C:/Windows/Fonts/arialbd.ttf").is_file() {
+        "C\\:/Windows/Fonts/arialbd.ttf"
+    } else if Path::new("C:/Windows/Fonts/segoeuib.ttf").is_file() {
+        "C\\:/Windows/Fonts/segoeuib.ttf"
+    } else {
+        font_path
+    };
 
     for attempt in 0..3 {
+        if tracker.is_cancelled() {
+            let _ = fs::remove_file(&out_path);
+            return Err("Cancelled".to_string());
+        }
         let mut chain: Vec<String> = Vec::new();
+        if is_gif_input && (req.start > 0.02 || (src_dur > 0.1 && req.end < src_dur - 0.05 && req.end > req.start + 0.05)) {
+            if req.end > req.start + 0.05 {
+                chain.push(format!("trim=start={:.3}:end={:.3},setpts=PTS-STARTPTS", req.start.max(0.0), req.end));
+            } else {
+                chain.push(format!("trim=start={:.3},setpts=PTS-STARTPTS", req.start.max(0.0)));
+            }
+        }
         if req.crop_w.unwrap_or(0) > 8 && req.crop_h.unwrap_or(0) > 8 {
             chain.push(format!(
                 "crop={}:{}:{}:{}",
@@ -806,6 +1057,31 @@ where
             chain.push(format!(
                 "drawtext=fontfile='{font_path}':text='{txt}':fontcolor=white:bordercolor=black:borderw=3:fontsize=h/10:x=(w-text_w)/2:y=h-text_h-h*0.05"
             ));
+        }
+        if !req.white_bar_text.trim().is_empty() {
+            let eff_w = if cur_width > 0 {
+                cur_width
+            } else if req.crop_w.unwrap_or(0) > 8 {
+                req.crop_w.unwrap()
+            } else {
+                src_width.max(320)
+            };
+            let fs = ((eff_w as f64) * 0.058).clamp(16.0, 54.0).round() as u32;
+            let max_chars = ((eff_w as f64 * 0.88) / (fs as f64 * 0.56)).clamp(14.0, 44.0) as usize;
+            let lines = wrap_caption_lines(req.white_bar_text.trim(), max_chars);
+            if !lines.is_empty() {
+                let line_h = ((fs as f64) * 1.28).round() as u32;
+                let pad_y = ((fs as f64) * 0.55).round() as u32;
+                let bar_h = (((lines.len() as u32) * line_h + pad_y * 2 + 1) / 2) * 2;
+                chain.push(format!("pad=iw:ih+{bar_h}:0:{bar_h}:color=white"));
+                for (idx, line) in lines.iter().enumerate() {
+                    let esc = escape_drawtext(line);
+                    let y = pad_y + (idx as u32) * line_h + (line_h.saturating_sub(fs)) / 2;
+                    chain.push(format!(
+                        "drawtext=fontfile='{bar_font_path}':text='{esc}':fontcolor=black:fontsize={fs}:x=(w-text_w)/2:y={y}"
+                    ));
+                }
+            }
         }
 
         let base_vf = chain.join(",");
@@ -842,11 +1118,13 @@ where
         };
 
         let mut args: Vec<String> = Vec::new();
-        if req.start > 0.01 {
-            args.extend(["-ss".into(), format!("{:.3}", req.start)]);
-        }
-        if req.end > req.start + 0.05 {
-            args.extend(["-t".into(), format!("{:.3}", req.end - req.start)]);
+        if !is_gif_input {
+            if req.start > 0.01 {
+                args.extend(["-ss".into(), format!("{:.3}", req.start)]);
+            }
+            if req.end > req.start + 0.05 {
+                args.extend(["-t".into(), format!("{:.3}", req.end - req.start)]);
+            }
         }
         let loop_val = req.loop_count.max(0).to_string();
         args.extend([
@@ -860,11 +1138,14 @@ where
         ]);
 
         let lbl = if attempt == 0 {
-            "Building palette & encoding GIF...".to_string()
+            "Encoding GIF...".to_string()
         } else {
             format!("Fitting under {:.1} MB (retry {}, {}px @ {}fps)...", req.max_mb, attempt, cur_width, cur_fps)
         };
-        run_ffmpeg_progress(&st.ffmpeg_path, &args, expected_dur, 5, 90, &lbl, &mut on_progress).await?;
+        if let Err(e) = run_ffmpeg_progress(&st.ffmpeg_path, &args, expected_dur, 5, 90, &lbl, tracker, &mut on_progress).await {
+            let _ = fs::remove_file(&out_path);
+            return Err(e);
+        }
 
         let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
         if req.max_mb <= 0.0 || (out_size as f64) <= req.max_mb * 1024.0 * 1024.0 * 0.98 || attempt == 2 {
@@ -890,14 +1171,16 @@ pub async fn images_to_gif<F>(
     bin_dir: &Path,
     out_dir: &Path,
     req: ImagesToGifReq,
+    tracker: &ActiveJobTracker,
     mut on_progress: F,
 ) -> Result<ExportResult, String>
 where
     F: FnMut(u32, String),
 {
+    tracker.reset();
     let st = locate_ffmpeg(bin_dir);
     if !st.ready {
-        return Err("FFmpeg is not downloaded yet".to_string());
+        return Err("Video engine is not installed yet".to_string());
     }
     if req.image_paths.is_empty() {
         return Err("Add at least 2 images".to_string());
@@ -930,9 +1213,12 @@ where
     ];
 
     let total_dur = delay_sec * (req.image_paths.len() as f64);
-    let res = run_ffmpeg_progress(&st.ffmpeg_path, &args, total_dur, 10, 85, "Building GIF from images...", &mut on_progress).await;
+    let res = run_ffmpeg_progress(&st.ffmpeg_path, &args, total_dur, 10, 85, "Building GIF from images...", tracker, &mut on_progress).await;
     let _ = fs::remove_file(&list_path);
-    res?;
+    if let Err(e) = res {
+        let _ = fs::remove_file(&out_path);
+        return Err(e);
+    }
     on_progress(100, "GIF ready!".to_string());
     let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
     Ok(ExportResult {
@@ -950,14 +1236,16 @@ pub async fn compress_to_target_size<F>(
     out_dir: &Path,
     gpu_enc: &str,
     req: DiscordFitReq,
+    tracker: &ActiveJobTracker,
     mut on_progress: F,
 ) -> Result<ExportResult, String>
 where
     F: FnMut(u32, String),
 {
+    tracker.reset();
     let st = locate_ffmpeg(bin_dir);
     if !st.ready {
-        return Err("FFmpeg is not downloaded yet".to_string());
+        return Err("Video engine is not installed yet".to_string());
     }
     let info = probe_media(bin_dir, &req.input_path).await?;
     let start = req.start.max(0.0);
@@ -1046,7 +1334,10 @@ where
             nv.extend(["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", audio_kbps as u32)]);
         }
         nv.extend(["-movflags".into(), "+faststart".into(), out_path.to_string_lossy().to_string()]);
-        run_ffmpeg_progress(&st.ffmpeg_path, &nv, dur, 5, 92, "Compressing on GPU...", &mut on_progress).await?;
+        if let Err(e) = run_ffmpeg_progress(&st.ffmpeg_path, &nv, dur, 5, 92, "Compressing on GPU...", tracker, &mut on_progress).await {
+            let _ = fs::remove_file(&out_path);
+            return Err(e);
+        }
     } else {
         // Pass 1 (CPU)
         let mut pass1 = trim_args.clone();
@@ -1065,7 +1356,11 @@ where
             "-f".into(), "mp4".into(),
             "NUL".into(),
         ]);
-        run_ffmpeg_progress(&st.ffmpeg_path, &pass1, dur, 2, 46, "Pass 1/2 — Analyzing video...", &mut on_progress).await?;
+        if let Err(e) = run_ffmpeg_progress(&st.ffmpeg_path, &pass1, dur, 2, 46, "Analyzing video...", tracker, &mut on_progress).await {
+            let _ = fs::remove_file(format!("{passlog_s}-0.log"));
+            let _ = fs::remove_file(format!("{passlog_s}-0.log.mbtree"));
+            return Err(e);
+        }
 
         // Pass 2 (CPU)
         let mut pass2 = trim_args;
@@ -1088,13 +1383,16 @@ where
         }
         pass2.extend(["-movflags".into(), "+faststart".into(), out_path.to_string_lossy().to_string()]);
 
-        let res = run_ffmpeg_progress(&st.ffmpeg_path, &pass2, dur, 50, 48, "Pass 2/2 — Encoding target size...", &mut on_progress).await;
+        let res = run_ffmpeg_progress(&st.ffmpeg_path, &pass2, dur, 50, 48, "Encoding target size...", tracker, &mut on_progress).await;
         let _ = fs::remove_file(format!("{passlog_s}-0.log"));
         let _ = fs::remove_file(format!("{passlog_s}-0.log.mbtree"));
-        res?;
+        if let Err(e) = res {
+            let _ = fs::remove_file(&out_path);
+            return Err(e);
+        }
     }
 
-    on_progress(100, "Ready for Discord!".to_string());
+    on_progress(100, "Compression complete!".to_string());
     let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
     Ok(ExportResult {
         ok: true,
@@ -1110,14 +1408,16 @@ pub async fn trim_extract_audio<F>(
     bin_dir: &Path,
     out_dir: &Path,
     req: AudioTrimReq,
+    tracker: &ActiveJobTracker,
     mut on_progress: F,
 ) -> Result<ExportResult, String>
 where
     F: FnMut(u32, String),
 {
+    tracker.reset();
     let st = locate_ffmpeg(bin_dir);
     if !st.ready {
-        return Err("FFmpeg is not downloaded yet".to_string());
+        return Err("Video engine is not installed yet".to_string());
     }
     let in_path = Path::new(&req.input_path);
     let orig_size = fs::metadata(in_path).map(|m| m.len()).unwrap_or(0);
@@ -1201,7 +1501,10 @@ where
     }
     args.push(out_path.to_string_lossy().to_string());
 
-    run_ffmpeg_progress(&st.ffmpeg_path, &args, dur, 10, 88, "Exporting audio...", &mut on_progress).await?;
+    if let Err(e) = run_ffmpeg_progress(&st.ffmpeg_path, &args, dur, 10, 88, "Exporting audio...", tracker, &mut on_progress).await {
+        let _ = fs::remove_file(&out_path);
+        return Err(e);
+    }
     on_progress(100, "Audio exported!".to_string());
     let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
     Ok(ExportResult {
@@ -1219,11 +1522,13 @@ pub async fn convert_file<F>(
     out_dir: &Path,
     gpu_enc: &str,
     req: ConvertFileReq,
+    tracker: &ActiveJobTracker,
     mut on_progress: F,
 ) -> Result<ExportResult, String>
 where
     F: FnMut(u32, String),
 {
+    tracker.reset();
     let in_path = Path::new(&req.input_path);
     if !in_path.is_file() {
         return Err("Input file not found".to_string());
@@ -1305,6 +1610,7 @@ where
                 boomerang: false,
                 top_text: String::new(),
                 bottom_text: String::new(),
+                white_bar_text: String::new(),
                 crop_x: None,
                 crop_y: None,
                 crop_w: None,
@@ -1315,6 +1621,7 @@ where
                 stats_mode: "diff".to_string(),
                 loop_count: 0,
             },
+            tracker,
             on_progress,
         )
         .await;
@@ -1345,6 +1652,7 @@ where
                 channels: 0,
                 sample_rate: 0,
             },
+            tracker,
             on_progress,
         )
         .await;
@@ -1381,7 +1689,10 @@ where
     }
     args.push(out_path.to_string_lossy().to_string());
 
-    run_ffmpeg_progress(&st.ffmpeg_path, &args, dur, 5, 92, &format!("Converting to .{out_ext}..."), &mut on_progress).await?;
+    if let Err(e) = run_ffmpeg_progress(&st.ffmpeg_path, &args, dur, 5, 92, &format!("Converting to .{out_ext}..."), tracker, &mut on_progress).await {
+        let _ = fs::remove_file(&out_path);
+        return Err(e);
+    }
     on_progress(100, "Converted!".to_string());
     let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
     Ok(ExportResult {
@@ -1399,11 +1710,13 @@ pub async fn merge_videos<F>(
     out_dir: &Path,
     gpu_enc: &str,
     req: MergeVideosReq,
+    tracker: &ActiveJobTracker,
     mut on_progress: F,
 ) -> Result<ExportResult, String>
 where
     F: FnMut(u32, String),
 {
+    tracker.reset();
     let st = locate_ffmpeg(bin_dir);
     if !st.ready {
         return Err("Video engine is not installed yet".to_string());
@@ -1475,7 +1788,10 @@ where
     }
     args.push(out_path.to_string_lossy().to_string());
 
-    run_ffmpeg_progress(&st.ffmpeg_path, &args, total_dur.max(1.0), 5, 92, "Merging clips...", &mut on_progress).await?;
+    if let Err(e) = run_ffmpeg_progress(&st.ffmpeg_path, &args, total_dur.max(1.0), 5, 92, "Merging clips...", tracker, &mut on_progress).await {
+        let _ = fs::remove_file(&out_path);
+        return Err(e);
+    }
     on_progress(100, "Merged!".to_string());
     let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
     Ok(ExportResult {
@@ -1492,11 +1808,13 @@ pub async fn mux_video_audio<F>(
     bin_dir: &Path,
     out_dir: &Path,
     req: MuxAudioReq,
+    tracker: &ActiveJobTracker,
     mut on_progress: F,
 ) -> Result<ExportResult, String>
 where
     F: FnMut(u32, String),
 {
+    tracker.reset();
     let st = locate_ffmpeg(bin_dir);
     if !st.ready {
         return Err("Video engine is not installed yet".to_string());
@@ -1534,7 +1852,10 @@ where
     }
     args.extend(["-movflags".into(), "+faststart".into(), out_path.to_string_lossy().to_string()]);
 
-    run_ffmpeg_progress(&st.ffmpeg_path, &args, vinfo.duration.max(1.0), 10, 88, "Combining video & audio...", &mut on_progress).await?;
+    if let Err(e) = run_ffmpeg_progress(&st.ffmpeg_path, &args, vinfo.duration.max(1.0), 10, 88, "Combining video & audio...", tracker, &mut on_progress).await {
+        let _ = fs::remove_file(&out_path);
+        return Err(e);
+    }
     on_progress(100, "Done!".to_string());
     let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
     Ok(ExportResult {
@@ -1544,5 +1865,449 @@ where
         size: out_size,
         original_size: vinfo.size,
         message: if req.mix_original { "Audio mixed" } else { "Audio replaced" }.to_string(),
+    })
+}
+
+pub async fn start_screen_record(
+    bin_dir: &Path,
+    out_dir: &Path,
+    gpu_enc: &str,
+    req: ScreenRecordReq,
+) -> Result<ActiveRecorder, String> {
+    let st = locate_ffmpeg(bin_dir);
+    if !st.ready {
+        return Err("Video engine is not installed yet".to_string());
+    }
+    let w = (req.width.max(64) / 2) * 2;
+    let h = (req.height.max(64) / 2) * 2;
+    let fps = req.fps.clamp(5, 60);
+    let stem = format!("Recording_{}", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+    let out_path = unique_output_path(out_dir, &stem, "", "mp4");
+
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        "gdigrab".into(),
+        "-framerate".into(),
+        fps.to_string(),
+        "-draw_mouse".into(),
+        "1".into(),
+        "-offset_x".into(),
+        req.x.to_string(),
+        "-offset_y".into(),
+        req.y.to_string(),
+        "-video_size".into(),
+        format!("{w}x{h}"),
+        "-i".into(),
+        "desktop".into(),
+        "-vf".into(),
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2".into(),
+    ];
+
+    match gpu_enc {
+        "h264_nvenc" => {
+            args.extend([
+                "-c:v".into(), "h264_nvenc".into(),
+                "-preset".into(), "p1".into(),
+                "-rc".into(), "vbr".into(),
+                "-cq".into(), "23".into(),
+                "-b:v".into(), "0".into(),
+                "-pix_fmt".into(), "yuv420p".into(),
+            ]);
+        }
+        "h264_amf" => {
+            args.extend([
+                "-c:v".into(), "h264_amf".into(),
+                "-quality".into(), "speed".into(),
+                "-rc".into(), "cqp".into(),
+                "-qp_i".into(), "23".into(),
+                "-qp_p".into(), "23".into(),
+                "-pix_fmt".into(), "yuv420p".into(),
+            ]);
+        }
+        "h264_qsv" => {
+            args.extend([
+                "-c:v".into(), "h264_qsv".into(),
+                "-preset".into(), "veryfast".into(),
+                "-global_quality".into(), "23".into(),
+                "-pix_fmt".into(), "yuv420p".into(),
+            ]);
+        }
+        _ => {
+            args.extend([
+                "-c:v".into(), "libx264".into(),
+                "-preset".into(), "ultrafast".into(),
+                "-crf".into(), "22".into(),
+                "-threads".into(), "0".into(),
+                "-pix_fmt".into(), "yuv420p".into(),
+            ]);
+        }
+    }
+    args.extend([
+        "-movflags".into(),
+        "+faststart".into(),
+        out_path.to_string_lossy().to_string(),
+    ]);
+
+    let mut child = Command::new(&st.ffmpeg_path)
+        .args(&args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start recorder: {e}"))?;
+
+    let stdin = child.stdin.take();
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    if let Ok(Some(_)) = child.try_wait() {
+        let out = child.wait_with_output().await.ok();
+        let err = out
+            .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+            .unwrap_or_default();
+        let _ = fs::remove_file(&out_path);
+        return Err(if err.is_empty() {
+            "Could not capture the selected screen region".to_string()
+        } else {
+            err
+        });
+    }
+
+    Ok(ActiveRecorder {
+        child,
+        stdin,
+        output_path: out_path,
+        started_at: Instant::now(),
+    })
+}
+
+pub async fn stop_screen_record(mut rec: ActiveRecorder) -> Result<ExportResult, String> {
+    let elapsed = rec.started_at.elapsed().as_secs_f64();
+    if let Some(mut stdin) = rec.stdin.take() {
+        let _ = stdin.write_all(b"q\n").await;
+        let _ = stdin.flush().await;
+        drop(stdin);
+    }
+
+    let waited = tokio::time::timeout(Duration::from_secs(8), rec.child.wait()).await;
+    if waited.is_err() {
+        let _ = rec.child.kill().await;
+        let _ = rec.child.wait().await;
+    }
+
+    if !rec.output_path.is_file() {
+        return Err("Recording file was not saved".to_string());
+    }
+    let out_size = fs::metadata(&rec.output_path).map(|m| m.len()).unwrap_or(0);
+    if out_size == 0 {
+        let _ = fs::remove_file(&rec.output_path);
+        return Err("Recording was empty".to_string());
+    }
+    Ok(ExportResult {
+        ok: true,
+        filename: rec
+            .output_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Recording.mp4")
+            .to_string(),
+        output_path: rec.output_path.to_string_lossy().to_string(),
+        size: out_size,
+        original_size: 0,
+        message: format!("Recorded {:.1}s video", elapsed),
+    })
+}
+
+pub fn locate_ytdlp(bin_dir: &Path) -> YtdlpStatus {
+    let local = bin_dir.join("yt-dlp.exe");
+    if local.is_file() {
+        return YtdlpStatus {
+            ready: true,
+            ytdlp_path: local.to_string_lossy().to_string(),
+            source: "local".to_string(),
+        };
+    }
+    let sys = std::process::Command::new("where")
+        .arg("yt-dlp.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .and_then(|o| {
+            if o.status.success() {
+                String::from_utf8(o.stdout).ok()
+            } else {
+                None
+            }
+        })
+        .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
+        .filter(|s| !s.is_empty());
+
+    if let Some(p) = sys {
+        return YtdlpStatus {
+            ready: true,
+            ytdlp_path: p,
+            source: "system".to_string(),
+        };
+    }
+    YtdlpStatus {
+        ready: false,
+        ytdlp_path: String::new(),
+        source: "missing".to_string(),
+    }
+}
+
+pub async fn download_ytdlp<F>(bin_dir: &Path, mut on_progress: F) -> Result<YtdlpStatus, String>
+where
+    F: FnMut(u32, String),
+{
+    fs::create_dir_all(bin_dir).map_err(|e| e.to_string())?;
+    let tmp_path = bin_dir.join("yt-dlp.exe.tmp");
+    let final_path = bin_dir.join("yt-dlp.exe");
+    let _ = fs::remove_file(&tmp_path);
+
+    on_progress(2, "Connecting to release server...".to_string());
+
+    let ps_script = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$url = '{url}'
+$out = '{tmp}'
+$req = [System.Net.HttpWebRequest]::Create($url)
+$req.AllowAutoRedirect = $true
+$req.UserAgent = 'MediaKit/1.0'
+$resp = $req.GetResponse()
+$total = $resp.ContentLength
+$inStream = $resp.GetResponseStream()
+$outStream = [System.IO.File]::Create($out)
+$buf = New-Object byte[] 131072
+$readTotal = 0L
+$lastPct = -1
+while (($n = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {{
+    $outStream.Write($buf, 0, $n)
+    $readTotal += $n
+    if ($total -gt 0) {{
+        $pct = [int](($readTotal * 96) / $total)
+        if ($pct -ne $lastPct) {{
+            $mb = [math]::Round($readTotal / 1MB, 1)
+            $totMb = [math]::Round($total / 1MB, 1)
+            Write-Output "PCT:$pct|Downloading link engine ($mb / $totMb MB)..."
+            $lastPct = $pct
+        }}
+    }}
+}}
+$outStream.Close()
+$inStream.Close()
+$resp.Close()
+Move-Item -Force $out '{dst}'
+Write-Output "PCT:100|Link downloader ready!"
+"#,
+        url = YTDLP_EXE_URL,
+        tmp = tmp_path.to_string_lossy().replace('\'', "''"),
+        dst = final_path.to_string_lossy().replace('\'', "''"),
+    );
+
+    let mut child = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start installer: {e}"))?;
+
+    if let Some(stdout) = child.stdout.take() {
+        let mut reader = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            if let Some(rest) = line.strip_prefix("PCT:") {
+                if let Some((pct_s, msg)) = rest.split_once('|') {
+                    if let Ok(pct) = pct_s.trim().parse::<u32>() {
+                        on_progress(pct.min(100), msg.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&tmp_path);
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "Download failed — check your internet connection".to_string()
+        } else {
+            err
+        });
+    }
+
+    let st = locate_ytdlp(bin_dir);
+    if st.ready {
+        Ok(st)
+    } else {
+        Err("Installer finished but downloader binary was not found".to_string())
+    }
+}
+
+pub async fn run_ytdlp_download<F>(
+    bin_dir: &Path,
+    out_dir: &Path,
+    req: YtdlpDownloadReq,
+    tracker: &ActiveJobTracker,
+    mut on_progress: F,
+) -> Result<ExportResult, String>
+where
+    F: FnMut(u32, String),
+{
+    tracker.reset();
+    let url = req.url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) || url.contains(char::is_whitespace) {
+        return Err("Enter a valid http:// or https:// media URL".to_string());
+    }
+    let yt = locate_ytdlp(bin_dir);
+    if !yt.ready {
+        return Err("Link downloader is not installed yet".to_string());
+    }
+    let ff = locate_ffmpeg(bin_dir);
+    let _ = fs::create_dir_all(out_dir);
+
+    let out_tmpl = out_dir
+        .join("%(title).80B [%(id)s].%(ext)s")
+        .to_string_lossy()
+        .to_string();
+
+    let mut args: Vec<String> = vec![
+        "--no-playlist".into(),
+        "--windows-filenames".into(),
+        "--newline".into(),
+        "--no-warnings".into(),
+        "--progress-template".into(),
+        "download:DL:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s".into(),
+        "--print".into(),
+        "after_move:FINALPATH:%(filepath)s".into(),
+        "-o".into(),
+        out_tmpl,
+    ];
+
+    if ff.ready {
+        if let Some(parent) = Path::new(&ff.ffmpeg_path).parent() {
+            args.extend(["--ffmpeg-location".into(), parent.to_string_lossy().to_string()]);
+        }
+    }
+
+    match req.preset.as_str() {
+        "1080p" => {
+            args.extend([
+                "-f".into(),
+                "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b".into(),
+                "--merge-output-format".into(),
+                "mp4".into(),
+            ]);
+        }
+        "720p" => {
+            args.extend([
+                "-f".into(),
+                "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b".into(),
+                "--merge-output-format".into(),
+                "mp4".into(),
+            ]);
+        }
+        "mp3" => {
+            if !ff.ready {
+                return Err("Install the video engine in Settings to extract MP3 audio".to_string());
+            }
+            args.extend(["-x".into(), "--audio-format".into(), "mp3".into(), "--audio-quality".into(), "0".into()]);
+        }
+        "wav" => {
+            if !ff.ready {
+                return Err("Install the video engine in Settings to extract WAV audio".to_string());
+            }
+            args.extend(["-x".into(), "--audio-format".into(), "wav".into()]);
+        }
+        _ => {
+            args.extend([
+                "-f".into(),
+                "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b".into(),
+                "--merge-output-format".into(),
+                "mp4".into(),
+            ]);
+        }
+    }
+    args.push(url.to_string());
+
+    let mut child = Command::new(&yt.ytdlp_path)
+        .args(&args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start download: {e}"))?;
+
+    tracker.set_pid(child.id());
+    on_progress(3, "Fetching media info...".to_string());
+
+    let mut final_path = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if tracker.is_cancelled() {
+                break;
+            }
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("FINALPATH:") {
+                let p = rest.trim();
+                if !p.is_empty() {
+                    final_path = p.to_string();
+                }
+            } else if let Some(rest) = t.strip_prefix("DL:") {
+                let parts: Vec<&str> = rest.split('|').collect();
+                let pct_raw = parts.first().copied().unwrap_or("0").trim().trim_end_matches('%');
+                let speed = parts.get(1).copied().unwrap_or("").trim();
+                if let Ok(pf) = pct_raw.parse::<f64>() {
+                    let pct = (5.0 + pf * 0.88).clamp(5.0, 94.0) as u32;
+                    let lbl = if !speed.is_empty() && speed != "NA" && speed != "Unknown B/s" {
+                        format!("Downloading... {:.0}% ({speed})", pf)
+                    } else {
+                        format!("Downloading... {:.0}%", pf)
+                    };
+                    on_progress(pct, lbl);
+                }
+            } else if t.starts_with("[Merger]") || t.starts_with("[ExtractAudio]") {
+                on_progress(95, "Finalizing media...".to_string());
+            }
+        }
+    }
+
+    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    tracker.clear_pid();
+    if tracker.is_cancelled() {
+        return Err("Cancelled".to_string());
+    }
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let clean_err = err
+            .lines()
+            .rev()
+            .find(|l| l.contains("ERROR:"))
+            .map(|l| l.trim_start_matches("ERROR:").trim().to_string())
+            .unwrap_or_else(|| if err.is_empty() { "Download failed".to_string() } else { err });
+        return Err(clean_err);
+    }
+
+    if final_path.is_empty() || !Path::new(&final_path).is_file() {
+        return Err("Download completed, but output file could not be located".to_string());
+    }
+
+    on_progress(100, "Download complete!".to_string());
+    let p = Path::new(&final_path);
+    let out_size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    Ok(ExportResult {
+        ok: true,
+        filename: p.file_name().and_then(|s| s.to_str()).unwrap_or("download").to_string(),
+        output_path: final_path,
+        size: out_size,
+        original_size: 0,
+        message: "Downloaded media".to_string(),
     })
 }
