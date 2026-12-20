@@ -1,0 +1,17 @@
+# Rust / Tauri build artifacts
+/src-tauri/target/
+/target/
+*.exe
+**/*.rs.bk
+
+# Local user config & downloaded portable FFmpeg
+config.json
+bin/
+ffmpeg.exe
+ffprobe.exe
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

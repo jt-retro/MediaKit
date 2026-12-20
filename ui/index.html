@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MediaKit</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- LEFT RAIL -->
+    <aside class="rail">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="18" height="18" rx="3"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/></svg>
+        </div>
+        <div>
+          <div class="brand-title">MediaKit</div>
+          <div class="brand-ver">v1.0.0</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="navList">
+        <button class="nav-btn active" data-tool="trim">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+          Video Trim &amp; Crop
+        </button>
+        <button class="nav-btn" data-tool="gif">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9v6"/><path d="M12 9h3v6h-3z"/><path d="M17 9h2"/></svg>
+          GIF Maker
+        </button>
+        <button class="nav-btn" data-tool="discord">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          Discord Fit
+        </button>
+        <button class="nav-btn" data-tool="audio">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          Audio Studio
+        </button>
+        <button class="nav-btn" data-tool="photo">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          Photo Editor
+        </button>
+        <button class="nav-btn" data-tool="collage">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          Collage Maker
+        </button>
+        <button class="nav-btn" data-tool="convert">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
+          File Converter
+        </button>
+      </nav>
+
+      <div class="rail-foot">
+        <button class="ff-pill" id="btnFfStatus" title="FFmpeg engine status">
+          <span style="display:flex;align-items:center;gap:7px">
+            <span class="dot" id="ffDot"></span>
+            <span id="ffText">Checking FFmpeg...</span>
+          </span>
+        </button>
+        <div class="out-box">
+          <div class="out-label">Output Folder</div>
+          <div class="out-path" id="outDirPath" title="">—</div>
+          <div class="row">
+            <button class="btn btn-sm" style="flex:1" id="btnOpenOut">Open</button>
+            <button class="btn btn-sm" style="flex:1" id="btnChangeOut">Change</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- WORKSPACE -->
+    <main class="workspace">
+      <div class="ff-banner" id="ffBanner">
+        <div><strong>FFmpeg required for Video, GIF &amp; Audio tools.</strong> Photo Editor &amp; Collage work immediately.</div>
+        <button class="btn btn-primary btn-sm" id="btnDownloadFf">Download Portable FFmpeg (~85 MB)</button>
+      </div>
+
+      <div class="job-bar" id="jobBar">
+        <div class="job-row">
+          <span id="jobLabel">Processing...</span>
+          <span class="mono" id="jobPct">0%</span>
+        </div>
+        <div class="prog-track"><div class="prog-fill" id="jobFill"></div></div>
+      </div>
+
+      <div class="result-bar" id="resultBar">
+        <div id="resultMsg" style="font-weight:600">Exported</div>
+        <div class="row">
+          <button class="btn btn-sm" id="btnResReveal">Show in Folder</button>
+          <button class="btn btn-sm" id="btnResClose">×</button>
+        </div>
+      </div>
+
+      <!-- ==================== 1. VIDEO TRIM & CROP ==================== -->
+      <section class="tool-page active" id="page-trim">
+        <div class="stage-col">
+          <div class="stage-head">
+            <div class="stage-title">
+              Video Trim &amp; Crop
+              <span class="meta-chip" id="trimMeta" style="display:none"></span>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm" id="btnTrimToGif" style="display:none">Send to GIF</button>
+              <button class="btn btn-sm" id="btnTrimToDiscord" style="display:none">Send to Discord Fit</button>
+              <button class="btn btn-sm" id="btnTrimOpen">Open Video</button>
+            </div>
+          </div>
+
+          <div class="stage-body">
+            <div class="drop-empty" id="trimEmpty">
+              <h3>Drop a video here</h3>
+              <p>MP4, MKV, MOV, WebM, AVI — Space to play, I / O to mark trim</p>
+              <button class="btn btn-primary">Choose Video</button>
+            </div>
+
+            <div class="media-stage-wrap" id="trimStageWrap">
+              <video id="trimVideo" preload="metadata"></video>
+              <div class="crop-overlay" id="trimCropOverlay">
+                <div class="crop-box" id="trimCropBox">
+                  <div class="crop-handle nw" data-h="nw"></div>
+                  <div class="crop-handle ne" data-h="ne"></div>
+                  <div class="crop-handle sw" data-h="sw"></div>
+                  <div class="crop-handle se" data-h="se"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="timeline-bar" id="trimTimeline">
+            <div class="tl-track" id="trimTrack">
+              <div class="tl-range" id="trimRange"></div>
+              <div class="tl-playhead" id="trimPlayhead"></div>
+              <div class="tl-handle in" id="trimHandleIn" title="Drag Start"></div>
+              <div class="tl-handle out" id="trimHandleOut" title="Drag End"></div>
+            </div>
+            <div class="row" style="justify-content:space-between">
+              <div class="row">
+                <button class="btn btn-sm btn-primary" id="btnTrimPlay">Play</button>
+                <button class="btn btn-sm" id="btnTrimSetIn">Set In</button>
+                <button class="btn btn-sm" id="btnTrimSetOut">Set Out</button>
+                <button class="btn btn-sm" id="btnTrimResetRange">Full</button>
+              </div>
+              <div class="row mono" style="font-size:12px;color:var(--text-1)">
+                <span id="trimTimeCur">00:00.0</span>
+                <span>/</span>
+                <span id="trimTimeSel" style="color:var(--text-0)">00:00.0 – 00:00.0</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="inspector">
+          <div class="insp-scroll">
+            <div class="sec">
+              <div class="sec-lbl">
+                <span>Crop &amp; Aspect Ratio</span>
+                <label class="chk-row" style="text-transform:none"><input type="checkbox" id="chkTrimCrop" /> Enable</label>
+              </div>
+              <div class="grid-4" id="trimAspectGrid">
+                <button class="chip active" data-ar="0">Free</button>
+                <button class="chip" data-ar="1.7778">16:9</button>
+                <button class="chip" data-ar="0.5625">9:16</button>
+                <button class="chip" data-ar="1">1:1</button>
+                <button class="chip" data-ar="0.8">4:5</button>
+                <button class="chip" data-ar="1.3333">4:3</button>
+                <button class="chip" data-ar="2.3333">21:9</button>
+                <button class="chip" data-ar="2.5">Banner</button>
+              </div>
+              <div class="mono" style="font-size:11px;color:var(--text-2)" id="trimCropDims">Full frame</div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Transform</div>
+              <div class="grid-3">
+                <button class="btn btn-sm" id="btnTrimRot">Rotate 90°</button>
+                <button class="btn btn-sm" id="btnTrimFlipH">Flip H</button>
+                <button class="btn btn-sm" id="btnTrimFlipV">Flip V</button>
+              </div>
+              <div class="mono" style="font-size:11px;color:var(--text-2)" id="trimTransformLbl">0°</div>
+            </div>
+
+            <div class="sec">
+              <div class="slider-row">
+                <div class="slider-top"><span>Speed</span><strong id="trimSpeedVal">1.0x</strong></div>
+                <input type="range" id="trimSpeed" min="0.25" max="4" step="0.25" value="1" />
+              </div>
+              <label class="chk-row"><input type="checkbox" id="chkTrimMute" /> Mute audio</label>
+              <label class="chk-row"><input type="checkbox" id="chkTrimFast" checked /> Instant lossless copy (when no crop/speed)</label>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Output Format</div>
+              <div class="grid-2">
+                <select class="select" id="trimExt">
+                  <option value="mp4">MP4 (H.264)</option>
+                  <option value="webm">WebM (VP9)</option>
+                  <option value="mov">MOV</option>
+                  <option value="mkv">MKV</option>
+                </select>
+                <select class="select" id="trimCrf">
+                  <option value="18">High quality</option>
+                  <option value="22" selected>Balanced</option>
+                  <option value="27">Smaller file</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="insp-foot">
+            <button class="btn btn-primary btn-lg" id="btnTrimExport" disabled>Export Video</button>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ==================== 2. GIF MAKER ==================== -->
+      <section class="tool-page" id="page-gif">
+        <div class="stage-col">
+          <div class="stage-head">
+            <div class="stage-title">
+              GIF Maker
+              <div class="seg" id="gifModeSeg" style="margin-left:8px">
+                <button class="seg-btn active" data-gm="video">Video → GIF</button>
+                <button class="seg-btn" data-gm="images">Images → GIF</button>
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm" id="btnGifOpen">Open Media</button>
+            </div>
+          </div>
+
+          <div class="stage-body">
+            <div class="drop-empty" id="gifEmpty">
+              <h3 id="gifEmptyTitle">Drop a video to turn into a crisp GIF</h3>
+              <p id="gifEmptySub">2-pass palettegen encoding for smooth colors &amp; small size</p>
+              <button class="btn btn-primary" id="btnGifPickEmpty">Choose File</button>
+            </div>
+
+            <div class="media-stage-wrap" id="gifStageWrap">
+              <video id="gifVideo" preload="metadata" loop></video>
+            </div>
+
+            <div class="canvas-stage" id="gifResultStage">
+              <img id="gifResultImg" style="max-width:100%;max-height:calc(100vh - 235px);border-radius:8px;display:block" alt="GIF preview" />
+            </div>
+          </div>
+
+          <div class="timeline-bar" id="gifTimeline">
+            <div class="tl-track" id="gifTrack">
+              <div class="tl-range" id="gifRange"></div>
+              <div class="tl-playhead" id="gifPlayhead"></div>
+              <div class="tl-handle in" id="gifHandleIn"></div>
+              <div class="tl-handle out" id="gifHandleOut"></div>
+            </div>
+            <div class="row" style="justify-content:space-between">
+              <div class="row">
+                <button class="btn btn-sm btn-primary" id="btnGifPlay">Play</button>
+                <button class="btn btn-sm" id="btnGifSetIn">Set In</button>
+                <button class="btn btn-sm" id="btnGifSetOut">Set Out</button>
+              </div>
+              <span class="mono" style="font-size:12px;color:var(--text-1)" id="gifTimeSel">00:00.0 – 00:00.0</span>
+            </div>
+          </div>
+
+          <div class="thumb-strip" id="gifImgStrip" style="display:none"></div>
+        </div>
+
+        <aside class="inspector">
+          <div class="insp-scroll" id="gifVidOpts">
+            <div class="sec">
+              <div class="slider-row">
+                <div class="slider-top"><span>FPS</span><strong id="gifFpsVal">15 fps</strong></div>
+                <input type="range" id="gifFps" min="6" max="30" step="1" value="15" />
+              </div>
+              <div class="sec-lbl" style="margin-top:4px">Width</div>
+              <div class="grid-4" id="gifWidthGrid">
+                <button class="chip" data-gw="320">320px</button>
+                <button class="chip active" data-gw="480">480px</button>
+                <button class="chip" data-gw="640">640px</button>
+                <button class="chip" data-gw="0">Orig</button>
+              </div>
+              <div class="slider-row" style="margin-top:4px">
+                <div class="slider-top"><span>Speed</span><strong id="gifSpeedVal">1.0x</strong></div>
+                <input type="range" id="gifSpeed" min="0.5" max="3" step="0.25" value="1" />
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Loop Style</div>
+              <label class="chk-row"><input type="checkbox" id="chkGifReverse" /> Reverse playback</label>
+              <label class="chk-row"><input type="checkbox" id="chkGifBoomerang" /> Boomerang (forward + reverse)</label>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Meme Caption (optional)</div>
+              <input class="input" id="gifTopText" placeholder="Top text..." />
+              <input class="input" id="gifBottomText" placeholder="Bottom text..." />
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Max File Size Cap</div>
+              <select class="select" id="gifMaxMb">
+                <option value="0" selected>No limit</option>
+                <option value="10">Fit Discord Free (10 MB)</option>
+                <option value="8">Strict 8 MB</option>
+                <option value="5">Compact 5 MB</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="insp-scroll" id="gifImgOpts" style="display:none">
+            <div class="sec">
+              <div class="sec-lbl">Image Sequence</div>
+              <button class="btn btn-sm" id="btnGifAddImgs">Add Images...</button>
+              <div class="slider-row" style="margin-top:6px">
+                <div class="slider-top"><span>Frame Delay</span><strong id="gifDelayVal">250 ms</strong></div>
+                <input type="range" id="gifDelay" min="50" max="1500" step="25" value="250" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-top"><span>Output Size</span><strong id="gifImgWVal">540 px</strong></div>
+                <input type="range" id="gifImgW" min="240" max="1080" step="20" value="540" />
+              </div>
+            </div>
+          </div>
+
+          <div class="insp-foot">
+            <button class="btn btn-primary btn-lg" id="btnGifExport" disabled>Create GIF</button>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ==================== 3. DISCORD FIT (TARGET SIZE) ==================== -->
+      <section class="tool-page" id="page-discord">
+        <div class="stage-col">
+          <div class="stage-head">
+            <div class="stage-title">
+              Discord Fit — Target Size Compressor
+              <span class="meta-chip" id="dcMeta" style="display:none"></span>
+            </div>
+            <button class="btn btn-sm" id="btnDcOpen">Open Video</button>
+          </div>
+
+          <div class="stage-body">
+            <div class="drop-empty" id="dcEmpty">
+              <h3>Drop any video to fit Discord</h3>
+              <p>True 2-pass encoding hits your exact MB limit with maximum sharpness</p>
+              <button class="btn btn-primary">Choose Video</button>
+            </div>
+            <div class="media-stage-wrap" id="dcStageWrap">
+              <video id="dcVideo" controls preload="metadata"></video>
+            </div>
+          </div>
+
+          <div class="timeline-bar" id="dcTimeline">
+            <div class="tl-track" id="dcTrack">
+              <div class="tl-range" id="dcRange"></div>
+              <div class="tl-playhead" id="dcPlayhead"></div>
+              <div class="tl-handle in" id="dcHandleIn"></div>
+              <div class="tl-handle out" id="dcHandleOut"></div>
+            </div>
+            <div class="row" style="justify-content:space-between">
+              <span style="font-size:12px;color:var(--text-2)">Optional trim before compressing</span>
+              <span class="mono" style="font-size:12px;color:var(--text-0)" id="dcTimeSel">00:00.0 – 00:00.0</span>
+            </div>
+          </div>
+        </div>
+
+        <aside class="inspector">
+          <div class="insp-scroll">
+            <div class="sec">
+              <div class="sec-lbl">Target Size Preset</div>
+              <div class="grid-2" id="dcPresets">
+                <button class="discord-preset active" data-mb="10"><strong>Discord Free</strong><span>10 MB limit</span></button>
+                <button class="discord-preset" data-mb="16"><strong>WhatsApp</strong><span>16 MB limit</span></button>
+                <button class="discord-preset" data-mb="50"><strong>Nitro Basic</strong><span>50 MB limit</span></button>
+                <button class="discord-preset" data-mb="500"><strong>Discord Nitro</strong><span>500 MB limit</span></button>
+              </div>
+              <div class="row" style="margin-top:4px">
+                <span style="font-size:12px;color:var(--text-1);white-space:nowrap">Custom MB:</span>
+                <input class="input mono" id="dcTargetMb" type="number" min="1" max="2000" step="0.5" value="10" />
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Encoding Options</div>
+              <select class="select" id="dcMaxH">
+                <option value="0" selected>Resolution: Auto (smart sharpest)</option>
+                <option value="1080">Cap 1080p</option>
+                <option value="720">Cap 720p</option>
+                <option value="480">Cap 480p</option>
+                <option value="360">Cap 360p</option>
+              </select>
+              <select class="select" id="dcFps">
+                <option value="0" selected>FPS: Keep original</option>
+                <option value="30">Cap 30 fps</option>
+                <option value="24">Cap 24 fps</option>
+              </select>
+              <label class="chk-row"><input type="checkbox" id="chkDcMute" /> Mute audio (gives more video bitrate)</label>
+            </div>
+
+            <div class="info-card" id="dcEstimate">
+              <div>Drop a video to calculate exact bitrate.</div>
+            </div>
+          </div>
+
+          <div class="insp-foot">
+            <button class="btn btn-primary btn-lg" id="btnDcExport" disabled>Compress to Target Size</button>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ==================== 4. AUDIO STUDIO ==================== -->
+      <section class="tool-page" id="page-audio">
+        <div class="stage-col">
+          <div class="stage-head">
+            <div class="stage-title">
+              Audio Trimmer &amp; Extractor
+              <span class="meta-chip" id="audMeta" style="display:none"></span>
+            </div>
+            <button class="btn btn-sm" id="btnAudOpen">Open Audio / Video</button>
+          </div>
+
+          <div class="stage-body">
+            <div class="drop-empty" id="audEmpty">
+              <h3>Drop an audio or video file</h3>
+              <p>MP3, WAV, FLAC, OGG, M4A — or drop any video to extract its audio</p>
+              <button class="btn btn-primary">Choose File</button>
+            </div>
+
+            <div class="wave-wrap" id="audWaveWrap">
+              <div class="row" style="justify-content:space-between">
+                <strong id="audFileName" style="font-size:14px">—</strong>
+                <span class="mono" style="font-size:12px;color:var(--text-1)" id="audTimeLbl">00:00.0 – 00:00.0</span>
+              </div>
+              <div class="wave-canvas-box">
+                <canvas id="audioWaveCanvas"></canvas>
+              </div>
+              <div class="tl-track" id="audTrack">
+                <div class="tl-range" id="audRange"></div>
+                <div class="tl-playhead" id="audPlayhead"></div>
+                <div class="tl-handle in" id="audHandleIn"></div>
+                <div class="tl-handle out" id="audHandleOut"></div>
+              </div>
+              <div class="row">
+                <button class="btn btn-primary btn-sm" id="btnAudPlay">Play</button>
+                <button class="btn btn-sm" id="btnAudSetIn">Set In</button>
+                <button class="btn btn-sm" id="btnAudSetOut">Set Out</button>
+                <audio id="audPlayer" style="display:none"></audio>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="inspector">
+          <div class="insp-scroll">
+            <div class="sec">
+              <div class="sec-lbl">Format &amp; Bitrate</div>
+              <div class="grid-2">
+                <select class="select" id="audFormat">
+                  <option value="mp3" selected>MP3</option>
+                  <option value="wav">WAV (Lossless)</option>
+                  <option value="flac">FLAC (Lossless)</option>
+                  <option value="m4a">M4A (AAC)</option>
+                  <option value="ogg">OGG</option>
+                  <option value="opus">Opus</option>
+                </select>
+                <select class="select" id="audBitrate">
+                  <option value="320">320 kbps</option>
+                  <option value="192" selected>192 kbps</option>
+                  <option value="128">128 kbps</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="slider-row">
+                <div class="slider-top"><span>Volume Boost</span><strong id="audVolVal">0 dB</strong></div>
+                <input type="range" id="audVol" min="-20" max="20" step="1" value="0" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-top"><span>Fade In</span><strong id="audFadeInVal">0.0 s</strong></div>
+                <input type="range" id="audFadeIn" min="0" max="10" step="0.5" value="0" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-top"><span>Fade Out</span><strong id="audFadeOutVal">0.0 s</strong></div>
+                <input type="range" id="audFadeOut" min="0" max="10" step="0.5" value="0" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-top"><span>Speed</span><strong id="audSpeedVal">1.0x</strong></div>
+                <input type="range" id="audSpeed" min="0.5" max="2" step="0.1" value="1" />
+              </div>
+            </div>
+          </div>
+
+          <div class="insp-foot">
+            <button class="btn btn-primary btn-lg" id="btnAudExport" disabled>Export Audio</button>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ==================== 5. PHOTO EDITOR ==================== -->
+      <section class="tool-page" id="page-photo">
+        <div class="stage-col">
+          <div class="stage-head">
+            <div class="stage-title">
+              Photo Editor
+              <span class="meta-chip" id="phMeta" style="display:none"></span>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm" id="btnPhUndo" disabled>Undo</button>
+              <button class="btn btn-sm" id="btnPhRedo" disabled>Redo</button>
+              <button class="btn btn-sm" id="btnPhReset" disabled>Reset</button>
+              <button class="btn btn-sm" id="btnPhOpen">Open Image</button>
+            </div>
+          </div>
+
+          <div class="stage-body">
+            <div class="drop-empty" id="phEmpty">
+              <h3>Drop an image or press Ctrl+V</h3>
+              <p>PNG, JPG, WebP, BMP — paste screenshots directly from clipboard</p>
+              <button class="btn btn-primary">Choose Image</button>
+            </div>
+
+            <div class="canvas-stage" id="phCanvasStage">
+              <canvas id="phCanvas"></canvas>
+              <div class="crop-overlay" id="phCropOverlay">
+                <div class="crop-box" id="phCropBox">
+                  <div class="crop-handle nw" data-h="nw"></div>
+                  <div class="crop-handle ne" data-h="ne"></div>
+                  <div class="crop-handle sw" data-h="sw"></div>
+                  <div class="crop-handle se" data-h="se"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="inspector">
+          <div style="padding:10px 14px 0">
+            <div class="seg" id="phTabSeg">
+              <button class="seg-btn active" data-pt="adjust">Adjust</button>
+              <button class="seg-btn" data-pt="crop">Crop</button>
+              <button class="seg-btn" data-pt="draw">Draw</button>
+            </div>
+          </div>
+
+          <div class="insp-scroll" id="phTabAdjust">
+            <div class="slider-row"><div class="slider-top"><span>Brightness</span><strong id="vBright">100%</strong></div><input type="range" id="sBright" min="20" max="200" value="100" /></div>
+            <div class="slider-row"><div class="slider-top"><span>Contrast</span><strong id="vCont">100%</strong></div><input type="range" id="sCont" min="20" max="200" value="100" /></div>
+            <div class="slider-row"><div class="slider-top"><span>Saturation</span><strong id="vSat">100%</strong></div><input type="range" id="sSat" min="0" max="220" value="100" /></div>
+            <div class="slider-row"><div class="slider-top"><span>Warmth</span><strong id="vWarm">0</strong></div><input type="range" id="sWarm" min="-50" max="50" value="0" /></div>
+            <div class="slider-row"><div class="slider-top"><span>Blur</span><strong id="vBlur">0 px</strong></div><input type="range" id="sBlur" min="0" max="20" value="0" /></div>
+            <div class="slider-row"><div class="slider-top"><span>Vignette</span><strong id="vVig">0%</strong></div><input type="range" id="sVig" min="0" max="100" value="0" /></div>
+            <div class="grid-3">
+              <button class="chip" id="btnFxGray">B&amp;W</button>
+              <button class="chip" id="btnFxSepia">Sepia</button>
+              <button class="chip" id="btnFxInvert">Invert</button>
+            </div>
+          </div>
+
+          <div class="insp-scroll" id="phTabCrop" style="display:none">
+            <div class="sec">
+              <div class="sec-lbl">Aspect Ratio</div>
+              <div class="grid-4" id="phAspectGrid">
+                <button class="chip active" data-ar="0">Free</button>
+                <button class="chip" data-ar="1">1:1</button>
+                <button class="chip" data-ar="1.7778">16:9</button>
+                <button class="chip" data-ar="0.5625">9:16</button>
+                <button class="chip" data-ar="0.8">4:5</button>
+                <button class="chip" data-ar="1.3333">4:3</button>
+                <button class="chip" data-ar="2.5">Banner</button>
+                <button class="chip" data-ar="1.5">3:2</button>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btnPhApplyCrop">Apply Crop</button>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Transform</div>
+              <div class="grid-3">
+                <button class="btn btn-sm" id="btnPhRot">Rotate 90°</button>
+                <button class="btn btn-sm" id="btnPhFlipH">Flip H</button>
+                <button class="btn btn-sm" id="btnPhFlipV">Flip V</button>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Resize (px)</div>
+              <div class="row">
+                <input class="input mono" id="phResW" type="number" placeholder="W" />
+                <span>×</span>
+                <input class="input mono" id="phResH" type="number" placeholder="H" />
+              </div>
+              <label class="chk-row"><input type="checkbox" id="chkPhLock" checked /> Lock aspect ratio</label>
+              <button class="btn btn-sm" id="btnPhApplyResize">Apply Resize</button>
+            </div>
+          </div>
+
+          <div class="insp-scroll" id="phTabDraw" style="display:none">
+            <div class="sec">
+              <div class="sec-lbl">Tool</div>
+              <div class="grid-2" id="phDrawTools">
+                <button class="chip active" data-dt="none">Pointer</button>
+                <button class="chip" data-dt="brush">Brush</button>
+                <button class="chip" data-dt="arrow">Arrow</button>
+                <button class="chip" data-dt="rect">Rectangle</button>
+                <button class="chip" data-dt="censor">Pixelate Censor</button>
+                <button class="chip" data-dt="text">Text Caption</button>
+              </div>
+            </div>
+            <div class="sec">
+              <div class="sec-lbl">Color</div>
+              <div class="swatches" id="phColors">
+                <button class="swatch active" data-c="#ef4444" style="background:#ef4444"></button>
+                <button class="swatch" data-c="#f59e0b" style="background:#f59e0b"></button>
+                <button class="swatch" data-c="#22c55e" style="background:#22c55e"></button>
+                <button class="swatch" data-c="#5865f2" style="background:#5865f2"></button>
+                <button class="swatch" data-c="#ffffff" style="background:#ffffff"></button>
+                <button class="swatch" data-c="#000000" style="background:#000000;border-color:#4e5058"></button>
+              </div>
+            </div>
+            <div class="slider-row">
+              <div class="slider-top"><span>Stroke / Size</span><strong id="vDrawSize">8 px</strong></div>
+              <input type="range" id="sDrawSize" min="2" max="48" value="8" />
+            </div>
+            <div class="sec" id="phTextRow" style="display:none">
+              <input class="input" id="phCaptionTxt" placeholder="Type text, then click image..." />
+            </div>
+          </div>
+
+          <div class="insp-foot">
+            <div class="row">
+              <select class="select" id="phFmt" style="width:92px">
+                <option value="png">PNG</option>
+                <option value="jpg">JPG</option>
+                <option value="webp">WebP</option>
+              </select>
+              <button class="btn btn-sm" style="flex:1" id="btnPhCopy" disabled>Copy</button>
+              <button class="btn btn-primary btn-sm" style="flex:1" id="btnPhSave" disabled>Save</button>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ==================== 6. COLLAGE MAKER ==================== -->
+      <section class="tool-page" id="page-collage">
+        <div class="stage-col">
+          <div class="stage-head">
+            <div class="stage-title">Collage Maker</div>
+            <div class="row">
+              <button class="btn btn-sm" id="btnColAdd">Add Photos</button>
+              <button class="btn btn-sm btn-danger" id="btnColClear">Clear</button>
+            </div>
+          </div>
+
+          <div class="stage-body">
+            <div class="drop-empty" id="colEmpty">
+              <h3>Drop multiple photos to build a collage</h3>
+              <p>Click cells to zoom or swap — export crisp PNG, JPG, or copy straight to Discord</p>
+              <button class="btn btn-primary">Choose Photos</button>
+            </div>
+            <div class="canvas-stage" id="colCanvasStage">
+              <canvas id="colCanvas"></canvas>
+            </div>
+          </div>
+
+          <div class="thumb-strip" id="colStrip" style="display:none"></div>
+        </div>
+
+        <aside class="inspector">
+          <div class="insp-scroll">
+            <div class="sec">
+              <div class="sec-lbl">Layout</div>
+              <div class="grid-3" id="colLayouts">
+                <button class="chip active" data-cl="2x1">2 Side</button>
+                <button class="chip" data-cl="1x2">2 Stack</button>
+                <button class="chip" data-cl="3x1">3 Cols</button>
+                <button class="chip" data-cl="1+2">1 + 2</button>
+                <button class="chip" data-cl="2+1">2 + 1</button>
+                <button class="chip" data-cl="2x2">2 × 2</button>
+                <button class="chip" data-cl="2x3">2 × 3</button>
+                <button class="chip" data-cl="3x3">3 × 3</button>
+                <button class="chip" data-cl="bento">Bento</button>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Aspect Ratio</div>
+              <div class="grid-3" id="colAspects">
+                <button class="chip active" data-ca="1">1:1</button>
+                <button class="chip" data-ca="1.7778">16:9</button>
+                <button class="chip" data-ca="0.8">4:5</button>
+                <button class="chip" data-ca="0.5625">9:16</button>
+                <button class="chip" data-ca="1.5">3:2</button>
+                <button class="chip" data-ca="1.3333">4:3</button>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="slider-row"><div class="slider-top"><span>Spacing</span><strong id="colGapVal">12 px</strong></div><input type="range" id="colGap" min="0" max="48" value="12" /></div>
+              <div class="slider-row"><div class="slider-top"><span>Corner Radius</span><strong id="colRadVal">12 px</strong></div><input type="range" id="colRad" min="0" max="48" value="12" /></div>
+              <div class="sec-lbl">Background</div>
+              <div class="swatches" id="colBgSwatches">
+                <button class="swatch active" data-bg="#1e1f22" style="background:#1e1f22;border-color:#4e5058"></button>
+                <button class="swatch" data-bg="#000000" style="background:#000000;border-color:#4e5058"></button>
+                <button class="swatch" data-bg="#ffffff" style="background:#ffffff"></button>
+                <button class="swatch" data-bg="#5865f2" style="background:#5865f2"></button>
+                <button class="swatch" data-bg="transparent" style="background:linear-gradient(45deg,#555 25%,#999 25%,#999 50%,#555 50%,#555 75%,#999 75%);background-size:10px 10px" title="Transparent"></button>
+              </div>
+            </div>
+
+            <div class="info-card">
+              <div>Tip: Click two photos in the bottom strip to <b>swap</b> their positions.</div>
+            </div>
+          </div>
+
+          <div class="insp-foot">
+            <div class="row">
+              <select class="select" id="colFmt" style="width:92px">
+                <option value="png">PNG</option>
+                <option value="jpg">JPG</option>
+                <option value="webp">WebP</option>
+              </select>
+              <button class="btn btn-sm" style="flex:1" id="btnColCopy" disabled>Copy</button>
+              <button class="btn btn-primary btn-sm" style="flex:1" id="btnColSave" disabled>Save</button>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ==================== 7. FILE CONVERTER ==================== -->
+      <section class="tool-page" id="page-convert">
+        <div class="stage-col">
+          <div class="stage-head">
+            <div class="stage-title">Batch File Converter</div>
+            <div class="row">
+              <button class="btn btn-sm" id="btnConvAdd">Add Files</button>
+              <button class="btn btn-sm btn-danger" id="btnConvClear">Clear</button>
+            </div>
+          </div>
+
+          <div class="stage-body" style="align-items:stretch;justify-content:flex-start">
+            <div class="drop-empty" id="convEmpty" style="margin:auto">
+              <h3>Drop 1 or 50 files to convert</h3>
+              <p>Video (MP4, WebM, MKV, MOV, GIF), Audio (MP3, WAV, FLAC, M4A, OGG, Opus), Images (PNG, JPG, WebP, BMP, ICO)</p>
+              <button class="btn btn-primary">Choose Files</button>
+            </div>
+            <div class="conv-list" id="convList"></div>
+          </div>
+        </div>
+
+        <aside class="inspector">
+          <div class="insp-scroll">
+            <div class="sec">
+              <div class="sec-lbl">Target Format</div>
+              <select class="select" id="convFmt">
+                <optgroup label="Video">
+                  <option value="mp4">MP4 (H.264 — Universal)</option>
+                  <option value="webm">WebM (VP9)</option>
+                  <option value="mkv">MKV</option>
+                  <option value="mov">MOV</option>
+                  <option value="gif">GIF (Animated)</option>
+                </optgroup>
+                <optgroup label="Audio">
+                  <option value="mp3">MP3</option>
+                  <option value="wav">WAV (Lossless)</option>
+                  <option value="flac">FLAC (Lossless)</option>
+                  <option value="m4a">M4A (AAC)</option>
+                  <option value="ogg">OGG</option>
+                  <option value="opus">Opus</option>
+                </optgroup>
+                <optgroup label="Image">
+                  <option value="png">PNG (Lossless)</option>
+                  <option value="jpg">JPG</option>
+                  <option value="webp">WebP</option>
+                  <option value="bmp">BMP</option>
+                  <option value="ico">ICO (256px Windows Icon)</option>
+                </optgroup>
+              </select>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Quality</div>
+              <select class="select" id="convQual">
+                <option value="high">High</option>
+                <option value="balanced" selected>Balanced</option>
+                <option value="small">Small file</option>
+              </select>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Max Height (optional)</div>
+              <select class="select" id="convMaxH">
+                <option value="0" selected>Keep original size</option>
+                <option value="1080">1080 px</option>
+                <option value="720">720 px</option>
+                <option value="480">480 px</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="insp-foot">
+            <button class="btn btn-primary btn-lg" id="btnConvRun" disabled>Convert All</button>
+          </div>
+        </aside>
+      </section>
+    </main>
+  </div>
+
+  <div class="drop-veil" id="dropVeil"><div class="drop-veil-box">Drop files into MediaKit</div></div>
+  <div class="toast-rack" id="toastRack"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
