@@ -12,7 +12,7 @@ use tauri::{AppHandle, DragDropEvent, Emitter, State, WindowEvent};
 
 use ffmpeg::{
     AudioTrimReq, ConvertFileReq, DiscordFitReq, ExportResult, FfmpegStatus, ImagesToGifReq,
-    MediaInfo, TrimCropReq, VideoToGifReq,
+    MediaInfo, MergeVideosReq, MuxAudioReq, TrimCropReq, VideoToGifReq,
 };
 
 struct AppConfigState {
@@ -20,6 +20,8 @@ struct AppConfigState {
     bin_dir: PathBuf,
     default_output_dir: PathBuf,
     output_dir: Mutex<PathBuf>,
+    use_gpu: Mutex<bool>,
+    gpu_encoder: Mutex<Option<String>>,
 }
 
 impl AppConfigState {
@@ -34,11 +36,19 @@ impl AppConfigState {
         let _ = fs::create_dir_all(&config_dir);
         let _ = fs::create_dir_all(&bin_dir);
 
-        let saved = fs::read_to_string(config_dir.join("config.json"))
+        let cfg_val = fs::read_to_string(config_dir.join("config.json"))
             .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+
+        let saved = cfg_val
+            .as_ref()
             .and_then(|v| v.get("output_dir").and_then(|x| x.as_str()).map(PathBuf::from))
             .filter(|p| !p.as_os_str().is_empty());
+
+        let use_gpu = cfg_val
+            .as_ref()
+            .and_then(|v| v.get("use_gpu").and_then(|x| x.as_bool()))
+            .unwrap_or(true);
 
         let output_dir = match saved {
             Some(p) if fs::create_dir_all(&p).is_ok() => p,
@@ -53,6 +63,20 @@ impl AppConfigState {
             bin_dir,
             default_output_dir,
             output_dir: Mutex::new(output_dir),
+            use_gpu: Mutex::new(use_gpu),
+            gpu_encoder: Mutex::new(None),
+        }
+    }
+
+    fn save_config(&self) {
+        let out = self.get_output_dir();
+        let gpu = *self.use_gpu.lock().unwrap();
+        let cfg = json!({
+            "output_dir": out.to_string_lossy(),
+            "use_gpu": gpu,
+        });
+        if let Ok(j) = serde_json::to_string_pretty(&cfg) {
+            let _ = fs::write(self.config_dir.join("config.json"), j);
         }
     }
 
@@ -66,11 +90,31 @@ impl AppConfigState {
             return Err("Not a folder".to_string());
         }
         *self.output_dir.lock().unwrap() = new_dir.clone();
-        let cfg = json!({ "output_dir": new_dir.to_string_lossy() });
-        if let Ok(j) = serde_json::to_string_pretty(&cfg) {
-            let _ = fs::write(self.config_dir.join("config.json"), j);
-        }
+        self.save_config();
         Ok(new_dir)
+    }
+
+    fn detect_or_cached_gpu(&self, ff_path: &str) -> String {
+        if ff_path.is_empty() {
+            return String::new();
+        }
+        if let Some(ref cached) = *self.gpu_encoder.lock().unwrap() {
+            return cached.clone();
+        }
+        let detected = ffmpeg::detect_gpu_encoder(ff_path);
+        *self.gpu_encoder.lock().unwrap() = Some(detected.clone());
+        detected
+    }
+
+    fn active_gpu_encoder(&self) -> String {
+        if !*self.use_gpu.lock().unwrap() {
+            return String::new();
+        }
+        let st = ffmpeg::locate_ffmpeg(&self.bin_dir);
+        if !st.ready {
+            return String::new();
+        }
+        self.detect_or_cached_gpu(&st.ffmpeg_path)
     }
 }
 
@@ -79,15 +123,40 @@ struct ConfigSummary {
     ffmpeg: FfmpegStatus,
     output_dir: String,
     default_output_dir: String,
+    use_gpu: bool,
 }
 
 #[tauri::command]
-fn get_app_config(state: State<'_, AppConfigState>) -> ConfigSummary {
-    ConfigSummary {
-        ffmpeg: ffmpeg::locate_ffmpeg(&state.bin_dir),
+async fn get_app_config(state: State<'_, AppConfigState>) -> Result<ConfigSummary, String> {
+    let mut ff = ffmpeg::locate_ffmpeg(&state.bin_dir);
+    if ff.ready {
+        let ff_path = ff.ffmpeg_path.clone();
+        let cached = state.gpu_encoder.lock().unwrap().clone();
+        let gpu = match cached {
+            Some(g) => g,
+            None => {
+                let g = tokio::task::spawn_blocking(move || ffmpeg::detect_gpu_encoder(&ff_path))
+                    .await
+                    .unwrap_or_default();
+                *state.gpu_encoder.lock().unwrap() = Some(g.clone());
+                g
+            }
+        };
+        ff.gpu_encoder = gpu;
+    }
+    Ok(ConfigSummary {
+        ffmpeg: ff,
         output_dir: state.get_output_dir().to_string_lossy().to_string(),
         default_output_dir: state.default_output_dir.to_string_lossy().to_string(),
-    }
+        use_gpu: *state.use_gpu.lock().unwrap(),
+    })
+}
+
+#[tauri::command]
+fn set_use_gpu(state: State<'_, AppConfigState>, enabled: bool) -> bool {
+    *state.use_gpu.lock().unwrap() = enabled;
+    state.save_config();
+    enabled
 }
 
 #[tauri::command]
@@ -96,10 +165,19 @@ async fn download_ffmpeg(
     state: State<'_, AppConfigState>,
 ) -> Result<FfmpegStatus, String> {
     let bin = state.bin_dir.clone();
-    ffmpeg::download_portable_ffmpeg(&bin, |pct, label| {
+    let mut st = ffmpeg::download_portable_ffmpeg(&bin, |pct, label| {
         let _ = app.emit("ffmpeg-download-progress", json!({ "pct": pct, "label": label }));
     })
-    .await
+    .await?;
+    if st.ready {
+        let p = st.ffmpeg_path.clone();
+        let g = tokio::task::spawn_blocking(move || ffmpeg::detect_gpu_encoder(&p))
+            .await
+            .unwrap_or_default();
+        *state.gpu_encoder.lock().unwrap() = Some(g.clone());
+        st.gpu_encoder = g;
+    }
+    Ok(st)
 }
 
 #[tauri::command]
@@ -160,7 +238,8 @@ async fn run_trim_crop(
     req: TrimCropReq,
 ) -> Result<ExportResult, String> {
     let out = state.get_output_dir();
-    ffmpeg::trim_crop_video(&state.bin_dir, &out, req, |pct, label| {
+    let gpu = state.active_gpu_encoder();
+    ffmpeg::trim_crop_video(&state.bin_dir, &out, &gpu, req, |pct, label| {
         let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
     })
     .await
@@ -199,7 +278,8 @@ async fn run_discord_fit(
     req: DiscordFitReq,
 ) -> Result<ExportResult, String> {
     let out = state.get_output_dir();
-    ffmpeg::compress_to_target_size(&state.bin_dir, &out, req, |pct, label| {
+    let gpu = state.active_gpu_encoder();
+    ffmpeg::compress_to_target_size(&state.bin_dir, &out, &gpu, req, |pct, label| {
         let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
     })
     .await
@@ -225,7 +305,35 @@ async fn run_convert_file(
     req: ConvertFileReq,
 ) -> Result<ExportResult, String> {
     let out = state.get_output_dir();
-    ffmpeg::convert_file(&state.bin_dir, &out, req, |pct, label| {
+    let gpu = state.active_gpu_encoder();
+    ffmpeg::convert_file(&state.bin_dir, &out, &gpu, req, |pct, label| {
+        let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
+    })
+    .await
+}
+
+#[tauri::command]
+async fn run_merge_videos(
+    app: AppHandle,
+    state: State<'_, AppConfigState>,
+    req: MergeVideosReq,
+) -> Result<ExportResult, String> {
+    let out = state.get_output_dir();
+    let gpu = state.active_gpu_encoder();
+    ffmpeg::merge_videos(&state.bin_dir, &out, &gpu, req, |pct, label| {
+        let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
+    })
+    .await
+}
+
+#[tauri::command]
+async fn run_mux_audio(
+    app: AppHandle,
+    state: State<'_, AppConfigState>,
+    req: MuxAudioReq,
+) -> Result<ExportResult, String> {
+    let out = state.get_output_dir();
+    ffmpeg::mux_video_audio(&state.bin_dir, &out, req, |pct, label| {
         let _ = app.emit("job-progress", json!({ "pct": pct, "label": label }));
     })
     .await
@@ -298,6 +406,7 @@ pub fn run() {
         .manage(config)
         .invoke_handler(tauri::generate_handler![
             get_app_config,
+            set_use_gpu,
             download_ffmpeg,
             pick_output_dir,
             reset_output_dir,
@@ -311,6 +420,8 @@ pub fn run() {
             run_discord_fit,
             run_audio_trim,
             run_convert_file,
+            run_merge_videos,
+            run_mux_audio,
             save_canvas_image,
             copy_canvas_image
         ])

@@ -37,6 +37,10 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
           Audio Studio
         </button>
+        <button class="nav-btn" data-tool="merge">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="8" height="14" rx="2"/><rect x="14" y="5" width="8" height="14" rx="2"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+          Merge &amp; Mux
+        </button>
         <button class="nav-btn" data-tool="photo">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
           Photo Editor
@@ -52,28 +56,25 @@
       </nav>
 
       <div class="rail-foot">
-        <button class="ff-pill" id="btnFfStatus" title="FFmpeg engine status">
-          <span style="display:flex;align-items:center;gap:7px">
-            <span class="dot" id="ffDot"></span>
-            <span id="ffText">Checking FFmpeg...</span>
+        <button class="nav-btn" id="btnOpenExports" style="width:100%;justify-content:space-between">
+          <span style="display:flex;align-items:center;gap:10px">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Exports
           </span>
+          <span class="meta-chip" id="exportsBadge" style="display:none">0</span>
         </button>
-        <div class="out-box">
-          <div class="out-label">Output Folder</div>
-          <div class="out-path" id="outDirPath" title="">—</div>
-          <div class="row">
-            <button class="btn btn-sm" style="flex:1" id="btnOpenOut">Open</button>
-            <button class="btn btn-sm" style="flex:1" id="btnChangeOut">Change</button>
-          </div>
-        </div>
+        <button class="nav-btn" id="btnOpenSettings" style="width:100%">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          Settings
+        </button>
       </div>
     </aside>
 
     <!-- WORKSPACE -->
     <main class="workspace">
       <div class="ff-banner" id="ffBanner">
-        <div><strong>FFmpeg required for Video, GIF &amp; Audio tools.</strong> Photo Editor &amp; Collage work immediately.</div>
-        <button class="btn btn-primary btn-sm" id="btnDownloadFf">Download Portable FFmpeg (~85 MB)</button>
+        <div><strong>Video engine not installed.</strong> Needed for Video, GIF &amp; Audio tools.</div>
+        <button class="btn btn-primary btn-sm" id="btnDownloadFf">Install (~85 MB)</button>
       </div>
 
       <div class="job-bar" id="jobBar">
@@ -101,8 +102,10 @@
               <span class="meta-chip" id="trimMeta" style="display:none"></span>
             </div>
             <div class="row">
-              <button class="btn btn-sm" id="btnTrimToGif" style="display:none">Send to GIF</button>
-              <button class="btn btn-sm" id="btnTrimToDiscord" style="display:none">Send to Discord Fit</button>
+              <button class="btn btn-sm" id="btnTrimGrab" style="display:none" title="Save & copy current frame as PNG">Grab Frame</button>
+              <button class="btn btn-sm" id="btnTrimEditFrame" style="display:none" title="Open current frame in Photo Editor">Edit Frame</button>
+              <button class="btn btn-sm" id="btnTrimToGif" style="display:none">To GIF</button>
+              <button class="btn btn-sm" id="btnTrimToDiscord" style="display:none">To Discord</button>
               <button class="btn btn-sm" id="btnTrimOpen">Open Video</button>
             </div>
           </div>
@@ -237,7 +240,7 @@
           <div class="stage-body">
             <div class="drop-empty" id="gifEmpty">
               <h3 id="gifEmptyTitle">Drop a video to turn into a crisp GIF</h3>
-              <p id="gifEmptySub">2-pass palettegen encoding for smooth colors &amp; small size</p>
+              <p id="gifEmptySub">MP4, MKV, MOV, WebM, AVI</p>
               <button class="btn btn-primary" id="btnGifPickEmpty">Choose File</button>
             </div>
 
@@ -318,7 +321,7 @@
             </div>
 
             <div class="sec">
-              <div class="sec-lbl">Ezgif Quality &amp; Palette</div>
+              <div class="sec-lbl">Palette &amp; Quality</div>
               <div class="grid-2">
                 <select class="select" id="gifStatsMode" title="Palette generation method">
                   <option value="diff" selected>Palette: Global Diff</option>
@@ -401,7 +404,7 @@
           <div class="stage-body">
             <div class="drop-empty" id="dcEmpty">
               <h3>Drop any video to fit Discord</h3>
-              <p>True 2-pass encoding hits your exact MB limit with maximum sharpness</p>
+              <p>MP4, MKV, MOV, WebM — fits your target file size</p>
               <button class="btn btn-primary">Choose Video</button>
             </div>
             <div class="media-stage-wrap" id="dcStageWrap">
@@ -555,7 +558,7 @@
 
             <div class="sec">
               <div class="sec-lbl">Cleanup &amp; Mastering</div>
-              <label class="chk-row"><input type="checkbox" id="chkAudNorm" /> Normalize loudness (broadcast)</label>
+              <label class="chk-row"><input type="checkbox" id="chkAudNorm" /> Normalize loudness</label>
               <label class="chk-row"><input type="checkbox" id="chkAudDenoise" /> Noise reduction (mic hiss / hum)</label>
               <label class="chk-row"><input type="checkbox" id="chkAudTrimSil" /> Trim leading &amp; trailing silence</label>
               <label class="chk-row"><input type="checkbox" id="chkAudReverse" /> Reverse audio</label>
@@ -598,6 +601,85 @@
 
           <div class="insp-foot">
             <button class="btn btn-primary btn-lg" id="btnAudExport" disabled>Export Audio</button>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ==================== 4B. MERGE & MUX ==================== -->
+      <section class="tool-page" id="page-merge">
+        <div class="stage-col">
+          <div class="stage-head">
+            <div class="stage-title">
+              Merge &amp; Mux
+              <div class="seg" id="mergeModeSeg" style="margin-left:8px">
+                <button class="seg-btn active" data-mm="join">Join Clips</button>
+                <button class="seg-btn" data-mm="mux">Replace / Mix Audio</button>
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm" id="btnMergeAdd">Add Clips</button>
+              <button class="btn btn-sm btn-danger" id="btnMergeClear">Clear</button>
+            </div>
+          </div>
+
+          <div class="stage-body" style="align-items:stretch;justify-content:flex-start">
+            <div id="mergeJoinStage" style="display:flex;flex-direction:column;flex:1;min-height:0">
+              <div class="drop-empty" id="mergeEmpty" style="margin:auto">
+                <h3>Drop 2 or more videos to join</h3>
+                <p>Clips are stitched back-to-back in order</p>
+                <button class="btn btn-primary">Choose Videos</button>
+              </div>
+              <div class="conv-list" id="mergeList"></div>
+            </div>
+
+            <div id="mergeMuxStage" style="display:none;flex-direction:column;gap:14px;max-width:560px;width:100%;margin:auto">
+              <div class="info-card" style="padding:14px;gap:10px">
+                <div class="sec-lbl">1. Video Track</div>
+                <div class="row" style="justify-content:space-between">
+                  <span class="mono" id="muxVidName" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">No video selected</span>
+                  <button class="btn btn-sm" id="btnMuxPickVid">Choose Video</button>
+                </div>
+              </div>
+              <div class="info-card" style="padding:14px;gap:10px">
+                <div class="sec-lbl">2. Audio Track</div>
+                <div class="row" style="justify-content:space-between">
+                  <span class="mono" id="muxAudName" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">No audio selected</span>
+                  <button class="btn btn-sm" id="btnMuxPickAud">Choose Audio</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="inspector">
+          <div class="insp-scroll" id="mergeJoinOpts">
+            <div class="sec">
+              <div class="sec-lbl">Output Format</div>
+              <select class="select" id="mergeExt">
+                <option value="mp4" selected>MP4</option>
+                <option value="mkv">MKV</option>
+                <option value="mov">MOV</option>
+              </select>
+            </div>
+            <div class="info-card">
+              <div>Clips are automatically matched to the first clip's resolution so mixed videos join cleanly.</div>
+            </div>
+          </div>
+
+          <div class="insp-scroll" id="mergeMuxOpts" style="display:none">
+            <div class="sec">
+              <div class="sec-lbl">Audio Mode</div>
+              <label class="chk-row"><input type="checkbox" id="chkMuxMix" /> Mix with original video audio</label>
+              <label class="chk-row"><input type="checkbox" id="chkMuxShort" checked /> Stop when shorter track ends</label>
+              <div class="slider-row" style="margin-top:6px">
+                <div class="slider-top"><span>Added Audio Volume</span><strong id="muxVolVal">100%</strong></div>
+                <input type="range" id="muxVol" min="10" max="200" step="5" value="100" />
+              </div>
+            </div>
+          </div>
+
+          <div class="insp-foot">
+            <button class="btn btn-primary btn-lg" id="btnMergeRun" disabled>Merge Clips</button>
           </div>
         </aside>
       </section>
@@ -668,10 +750,10 @@
 
           <div class="insp-scroll" id="phTabIndexed" style="display:none">
             <div class="sec">
-              <div class="sec-lbl">Indexed Color (Photoshop Mode)</div>
+              <div class="sec-lbl">Indexed Color</div>
               <label style="font-size:12px;color:var(--text-1)">Palette</label>
               <select class="select" id="idxPalette">
-                <option value="adaptive" selected>Adaptive (Local Perceptual)</option>
+                <option value="adaptive" selected>Adaptive</option>
                 <option value="exact">Exact / Median-Cut</option>
                 <option value="websafe">Web Safe (216)</option>
                 <option value="grayscale">Grayscale</option>
@@ -757,9 +839,17 @@
                 <button class="chip" data-dt="fillrect">Filled Box</button>
                 <button class="chip" data-dt="ellipse">Circle / Oval</button>
                 <button class="chip" data-dt="censor">Pixelate Censor</button>
+                <button class="chip" data-dt="wand">Magic Wand</button>
                 <button class="chip" data-dt="eyedrop">Eyedropper</button>
                 <button class="chip" data-dt="text">Text Caption</button>
               </div>
+            </div>
+            <div class="sec" id="phWandRow" style="display:none">
+              <div class="slider-row">
+                <div class="slider-top"><span>Wand Tolerance</span><strong id="vWandTol">32</strong></div>
+                <input type="range" id="sWandTol" min="4" max="120" value="32" />
+              </div>
+              <label class="chk-row"><input type="checkbox" id="chkWandContig" checked /> Contiguous (connected area only)</label>
             </div>
             <div class="sec">
               <div class="sec-lbl">Color</div>
@@ -972,6 +1062,7 @@
                 <option value="720">720 px</option>
                 <option value="480">480 px</option>
               </select>
+              <label class="chk-row" style="margin-top:4px"><input type="checkbox" id="chkConvStrip" /> Strip metadata (GPS, camera info)</label>
             </div>
           </div>
 
@@ -981,6 +1072,58 @@
         </aside>
       </section>
     </main>
+  </div>
+
+  <!-- SETTINGS MODAL -->
+  <div class="modal-bg" id="settingsModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>Settings</span>
+        <button class="btn btn-sm" id="btnCloseSettings">×</button>
+      </div>
+      <div class="sec">
+        <div class="sec-lbl">Output Folder</div>
+        <div class="input mono" id="outDirPath" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">—</div>
+        <div class="row">
+          <button class="btn btn-sm" id="btnOpenOut">Open Folder</button>
+          <button class="btn btn-sm" id="btnChangeOut">Change...</button>
+          <button class="btn btn-sm" id="btnResetOut">Reset</button>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="sec-lbl">Hardware Acceleration</div>
+        <div class="row" style="justify-content:space-between;background:var(--bg-0);padding:9px 11px;border-radius:8px;border:1px solid var(--border-dim)">
+          <label class="chk-row" style="color:var(--text-0)"><input type="checkbox" id="chkUseGpu" checked /> Use GPU encoding</label>
+          <span class="mono" style="font-size:11.5px;color:var(--text-2)" id="gpuEncText">Detecting...</span>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="sec-lbl">Video Engine</div>
+        <div class="row" style="justify-content:space-between;background:var(--bg-0);padding:9px 11px;border-radius:8px;border:1px solid var(--border-dim)">
+          <span style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600">
+            <span class="dot" id="ffDot"></span>
+            <span id="ffText">Checking...</span>
+          </span>
+          <button class="btn btn-sm" id="btnSettingsFf">Install</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- RECENT EXPORTS MODAL -->
+  <div class="modal-bg" id="exportsModal">
+    <div class="modal-card" style="width:520px;max-height:76vh">
+      <div class="modal-head">
+        <span>Recent Exports</span>
+        <div class="row">
+          <button class="btn btn-sm" id="btnExpOpenDir">Open Folder</button>
+          <button class="btn btn-sm" id="btnCloseExports">×</button>
+        </div>
+      </div>
+      <div id="exportsList" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:56vh">
+        <div style="text-align:center;color:var(--text-2);padding:24px 0;font-size:12.5px">No exports yet in this session.</div>
+      </div>
+    </div>
   </div>
 
   <div class="drop-veil" id="dropVeil"><div class="drop-veil-box">Drop files into MediaKit</div></div>

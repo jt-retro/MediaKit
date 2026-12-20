@@ -19,6 +19,7 @@ pub struct FfmpegStatus {
     pub ffmpeg_path: String,
     pub ffprobe_path: String,
     pub source: String,
+    pub gpu_encoder: String, // "h264_nvenc", "h264_amf", "h264_qsv", or ""
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,6 +153,87 @@ pub struct ConvertFileReq {
     pub target_format: String,
     pub quality: String, // high, balanced, small
     pub max_height: u32, // 0 = keep
+    #[serde(default)]
+    pub strip_metadata: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MergeVideosReq {
+    pub video_paths: Vec<String>,
+    pub output_ext: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MuxAudioReq {
+    pub video_path: String,
+    pub audio_path: String,
+    pub mix_original: bool,
+    pub audio_volume: f64, // 0.0..2.0
+    pub shortest: bool,
+}
+
+pub fn detect_gpu_encoder(ffmpeg_path: &str) -> String {
+    if ffmpeg_path.is_empty() {
+        return String::new();
+    }
+    for enc in ["h264_nvenc", "h264_amf", "h264_qsv"] {
+        let ok = std::process::Command::new(ffmpeg_path)
+            .args([
+                "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.05",
+                "-c:v", enc, "-frames:v", "1", "-f", "null", "NUL",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return enc.to_string();
+        }
+    }
+    String::new()
+}
+
+fn push_h264_encoder(args: &mut Vec<String>, gpu_enc: &str, crf: u32) {
+    match gpu_enc {
+        "h264_nvenc" => {
+            args.extend([
+                "-c:v".into(), "h264_nvenc".into(),
+                "-preset".into(), "p4".into(),
+                "-rc".into(), "vbr".into(),
+                "-cq".into(), crf.to_string(),
+                "-b:v".into(), "0".into(),
+                "-pix_fmt".into(), "yuv420p".into(),
+            ]);
+        }
+        "h264_amf" => {
+            args.extend([
+                "-c:v".into(), "h264_amf".into(),
+                "-quality".into(), "balanced".into(),
+                "-rc".into(), "cqp".into(),
+                "-qp_i".into(), crf.to_string(),
+                "-qp_p".into(), crf.to_string(),
+                "-pix_fmt".into(), "yuv420p".into(),
+            ]);
+        }
+        "h264_qsv" => {
+            args.extend([
+                "-c:v".into(), "h264_qsv".into(),
+                "-preset".into(), "faster".into(),
+                "-global_quality".into(), crf.to_string(),
+                "-pix_fmt".into(), "yuv420p".into(),
+            ]);
+        }
+        _ => {
+            args.extend([
+                "-c:v".into(), "libx264".into(),
+                "-preset".into(), "veryfast".into(),
+                "-crf".into(), crf.to_string(),
+                "-threads".into(), "0".into(),
+                "-pix_fmt".into(), "yuv420p".into(),
+            ]);
+        }
+    }
 }
 
 pub fn locate_ffmpeg(bin_dir: &Path) -> FfmpegStatus {
@@ -163,6 +245,7 @@ pub fn locate_ffmpeg(bin_dir: &Path) -> FfmpegStatus {
             ffmpeg_path: local_ff.to_string_lossy().to_string(),
             ffprobe_path: local_fp.to_string_lossy().to_string(),
             source: "portable".to_string(),
+            gpu_encoder: String::new(),
         };
     }
 
@@ -191,6 +274,7 @@ pub fn locate_ffmpeg(bin_dir: &Path) -> FfmpegStatus {
             ffmpeg_path: ff,
             ffprobe_path: fp,
             source: "system".to_string(),
+            gpu_encoder: String::new(),
         };
     }
 
@@ -199,6 +283,7 @@ pub fn locate_ffmpeg(bin_dir: &Path) -> FfmpegStatus {
         ffmpeg_path: String::new(),
         ffprobe_path: String::new(),
         source: "missing".to_string(),
+        gpu_encoder: String::new(),
     }
 }
 
@@ -543,6 +628,7 @@ fn escape_drawtext(s: &str) -> String {
 pub async fn trim_crop_video<F>(
     bin_dir: &Path,
     out_dir: &Path,
+    gpu_enc: &str,
     req: TrimCropReq,
     mut on_progress: F,
 ) -> Result<ExportResult, String>
@@ -624,14 +710,9 @@ where
 
         let crf = req.crf.clamp(14, 34);
         if ext == "webm" {
-            args.extend(["-c:v".into(), "libvpx-vp9".into(), "-crf".into(), crf.to_string(), "-b:v".into(), "0".into()]);
+            args.extend(["-c:v".into(), "libvpx-vp9".into(), "-crf".into(), crf.to_string(), "-b:v".into(), "0".into(), "-deadline".into(), "realtime".into(), "-cpu-used".into(), "4".into()]);
         } else {
-            args.extend([
-                "-c:v".into(), "libx264".into(),
-                "-preset".into(), "veryfast".into(),
-                "-crf".into(), crf.to_string(),
-                "-pix_fmt".into(), "yuv420p".into(),
-            ]);
+            push_h264_encoder(&mut args, gpu_enc, crf);
         }
 
         if req.mute {
@@ -867,6 +948,7 @@ where
 pub async fn compress_to_target_size<F>(
     bin_dir: &Path,
     out_dir: &Path,
+    gpu_enc: &str,
     req: DiscordFitReq,
     mut on_progress: F,
 ) -> Result<ExportResult, String>
@@ -941,51 +1023,76 @@ where
     }
 
     let v_br = format!("{}k", video_kbps.round() as u32);
-    let v_max = format!("{}k", (video_kbps * 1.25).round() as u32);
-    let v_buf = format!("{}k", (video_kbps * 2.0).round() as u32);
+    let v_max = format!("{}k", (video_kbps * 1.15).round() as u32);
+    let v_buf = format!("{}k", (video_kbps * 1.8).round() as u32);
 
-    // Pass 1
-    let mut pass1 = trim_args.clone();
-    pass1.extend([
-        "-vf".into(), vf.clone(),
-        "-c:v".into(), "libx264".into(),
-        "-preset".into(), "medium".into(),
-        "-b:v".into(), v_br.clone(),
-        "-maxrate".into(), v_max.clone(),
-        "-bufsize".into(), v_buf.clone(),
-        "-pix_fmt".into(), "yuv420p".into(),
-        "-pass".into(), "1".into(),
-        "-passlogfile".into(), passlog_s.clone(),
-        "-an".into(),
-        "-f".into(), "mp4".into(),
-        "NUL".into(),
-    ]);
-    run_ffmpeg_progress(&st.ffmpeg_path, &pass1, dur, 2, 46, "Pass 1/2 — Analyzing video...", &mut on_progress).await?;
-
-    // Pass 2
-    let mut pass2 = trim_args;
-    pass2.extend([
-        "-vf".into(), vf,
-        "-c:v".into(), "libx264".into(),
-        "-preset".into(), "medium".into(),
-        "-b:v".into(), v_br,
-        "-maxrate".into(), v_max,
-        "-bufsize".into(), v_buf,
-        "-pix_fmt".into(), "yuv420p".into(),
-        "-pass".into(), "2".into(),
-        "-passlogfile".into(), passlog_s.clone(),
-    ]);
-    if audio_kbps <= 0.0 {
-        pass2.push("-an".into());
+    if gpu_enc == "h264_nvenc" {
+        // NVIDIA NVENC supports hardware 2-pass VBR in a single ultra-fast GPU pass!
+        let mut nv = trim_args;
+        nv.extend([
+            "-vf".into(), vf,
+            "-c:v".into(), "h264_nvenc".into(),
+            "-preset".into(), "p4".into(),
+            "-multipass".into(), "fullres".into(),
+            "-rc".into(), "vbr".into(),
+            "-b:v".into(), v_br,
+            "-maxrate".into(), v_max,
+            "-bufsize".into(), v_buf,
+            "-pix_fmt".into(), "yuv420p".into(),
+        ]);
+        if audio_kbps <= 0.0 {
+            nv.push("-an".into());
+        } else {
+            nv.extend(["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", audio_kbps as u32)]);
+        }
+        nv.extend(["-movflags".into(), "+faststart".into(), out_path.to_string_lossy().to_string()]);
+        run_ffmpeg_progress(&st.ffmpeg_path, &nv, dur, 5, 92, "Compressing on GPU...", &mut on_progress).await?;
     } else {
-        pass2.extend(["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", audio_kbps as u32)]);
-    }
-    pass2.extend(["-movflags".into(), "+faststart".into(), out_path.to_string_lossy().to_string()]);
+        // Pass 1 (CPU)
+        let mut pass1 = trim_args.clone();
+        pass1.extend([
+            "-vf".into(), vf.clone(),
+            "-c:v".into(), "libx264".into(),
+            "-preset".into(), "fast".into(),
+            "-b:v".into(), v_br.clone(),
+            "-maxrate".into(), v_max.clone(),
+            "-bufsize".into(), v_buf.clone(),
+            "-threads".into(), "0".into(),
+            "-pix_fmt".into(), "yuv420p".into(),
+            "-pass".into(), "1".into(),
+            "-passlogfile".into(), passlog_s.clone(),
+            "-an".into(),
+            "-f".into(), "mp4".into(),
+            "NUL".into(),
+        ]);
+        run_ffmpeg_progress(&st.ffmpeg_path, &pass1, dur, 2, 46, "Pass 1/2 — Analyzing video...", &mut on_progress).await?;
 
-    let res = run_ffmpeg_progress(&st.ffmpeg_path, &pass2, dur, 50, 48, "Pass 2/2 — Encoding target size...", &mut on_progress).await;
-    let _ = fs::remove_file(format!("{passlog_s}-0.log"));
-    let _ = fs::remove_file(format!("{passlog_s}-0.log.mbtree"));
-    res?;
+        // Pass 2 (CPU)
+        let mut pass2 = trim_args;
+        pass2.extend([
+            "-vf".into(), vf,
+            "-c:v".into(), "libx264".into(),
+            "-preset".into(), "fast".into(),
+            "-b:v".into(), v_br,
+            "-maxrate".into(), v_max,
+            "-bufsize".into(), v_buf,
+            "-threads".into(), "0".into(),
+            "-pix_fmt".into(), "yuv420p".into(),
+            "-pass".into(), "2".into(),
+            "-passlogfile".into(), passlog_s.clone(),
+        ]);
+        if audio_kbps <= 0.0 {
+            pass2.push("-an".into());
+        } else {
+            pass2.extend(["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", audio_kbps as u32)]);
+        }
+        pass2.extend(["-movflags".into(), "+faststart".into(), out_path.to_string_lossy().to_string()]);
+
+        let res = run_ffmpeg_progress(&st.ffmpeg_path, &pass2, dur, 50, 48, "Pass 2/2 — Encoding target size...", &mut on_progress).await;
+        let _ = fs::remove_file(format!("{passlog_s}-0.log"));
+        let _ = fs::remove_file(format!("{passlog_s}-0.log.mbtree"));
+        res?;
+    }
 
     on_progress(100, "Ready for Discord!".to_string());
     let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
@@ -1110,6 +1217,7 @@ where
 pub async fn convert_file<F>(
     bin_dir: &Path,
     out_dir: &Path,
+    gpu_enc: &str,
     req: ConvertFileReq,
     mut on_progress: F,
 ) -> Result<ExportResult, String>
@@ -1247,9 +1355,12 @@ where
         _ => "mp4",
     };
     let out_path = unique_output_path(out_dir, stem, "conv", out_ext);
-    let crf = match req.quality.as_str() { "high" => "18", "small" => "28", _ => "23" };
+    let crf: u32 = match req.quality.as_str() { "high" => 18, "small" => 28, _ => 23 };
 
     let mut args = vec!["-i".into(), req.input_path.clone()];
+    if req.strip_metadata {
+        args.extend(["-map_metadata".into(), "-1".into()]);
+    }
     if req.max_height > 0 {
         args.extend(["-vf".into(), format!("scale=-2:'min(ih,{})'", req.max_height)]);
     } else {
@@ -1257,15 +1368,13 @@ where
     }
     if out_ext == "webm" {
         args.extend([
-            "-c:v".into(), "libvpx-vp9".into(), "-crf".into(), crf.into(), "-b:v".into(), "0".into(),
+            "-c:v".into(), "libvpx-vp9".into(), "-crf".into(), crf.to_string(), "-b:v".into(), "0".into(),
+            "-deadline".into(), "realtime".into(), "-cpu-used".into(), "4".into(),
             "-c:a".into(), "libopus".into(), "-b:a".into(), "128k".into(),
         ]);
     } else {
-        args.extend([
-            "-c:v".into(), "libx264".into(), "-preset".into(), "veryfast".into(), "-crf".into(), crf.into(),
-            "-pix_fmt".into(), "yuv420p".into(),
-            "-c:a".into(), "aac".into(), "-b:a".into(), "160k".into(),
-        ]);
+        push_h264_encoder(&mut args, gpu_enc, crf);
+        args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "160k".into()]);
         if out_ext == "mp4" || out_ext == "mov" {
             args.extend(["-movflags".into(), "+faststart".into()]);
         }
@@ -1282,5 +1391,158 @@ where
         size: out_size,
         original_size: orig_size,
         message: format!("Converted to .{out_ext}"),
+    })
+}
+
+pub async fn merge_videos<F>(
+    bin_dir: &Path,
+    out_dir: &Path,
+    gpu_enc: &str,
+    req: MergeVideosReq,
+    mut on_progress: F,
+) -> Result<ExportResult, String>
+where
+    F: FnMut(u32, String),
+{
+    let st = locate_ffmpeg(bin_dir);
+    if !st.ready {
+        return Err("Video engine is not installed yet".to_string());
+    }
+    if req.video_paths.len() < 2 {
+        return Err("Add at least 2 videos to merge".to_string());
+    }
+
+    let first_info = probe_media(bin_dir, &req.video_paths[0]).await?;
+    let tw = if first_info.width > 0 { (first_info.width / 2) * 2 } else { 1280 };
+    let th = if first_info.height > 0 { (first_info.height / 2) * 2 } else { 720 };
+    let mut total_dur = 0.0f64;
+    let mut orig_total = 0u64;
+    let mut has_any_audio = false;
+    let mut infos = Vec::new();
+    for p in &req.video_paths {
+        let inf = probe_media(bin_dir, p).await?;
+        total_dur += inf.duration;
+        orig_total += inf.size;
+        if inf.has_audio { has_any_audio = true; }
+        infos.push(inf);
+    }
+
+    let ext = match req.output_ext.to_lowercase().as_str() {
+        "mp4" | "mkv" | "mov" => req.output_ext.to_lowercase(),
+        _ => "mp4".to_string(),
+    };
+    let out_path = unique_output_path(out_dir, "Merged", "", &ext);
+
+    let mut args: Vec<String> = Vec::new();
+    for p in &req.video_paths {
+        args.extend(["-i".into(), p.clone()]);
+    }
+
+    let mut fc = String::new();
+    let mut concat_in = String::new();
+    for (i, inf) in infos.iter().enumerate() {
+        fc.push_str(&format!(
+            "[{i}:v]scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{i}];"
+        ));
+        if has_any_audio {
+            if inf.has_audio {
+                fc.push_str(&format!("[{i}:a]aresample=48000,aformat=channel_layouts=stereo[a{i}];"));
+            } else {
+                fc.push_str(&format!("anullsrc=r=48000:cl=stereo:d={:.3}[a{i}];", inf.duration.max(0.1)));
+            }
+            concat_in.push_str(&format!("[v{i}][a{i}]"));
+        } else {
+            concat_in.push_str(&format!("[v{i}]"));
+        }
+    }
+    let n = infos.len();
+    if has_any_audio {
+        fc.push_str(&format!("{concat_in}concat=n={n}:v=1:a=1[outv][outa]"));
+    } else {
+        fc.push_str(&format!("{concat_in}concat=n={n}:v=1:a=0[outv]"));
+    }
+
+    args.extend(["-filter_complex".into(), fc, "-map".into(), "[outv]".into()]);
+    if has_any_audio {
+        args.extend(["-map".into(), "[outa]".into()]);
+    }
+    push_h264_encoder(&mut args, gpu_enc, 21);
+    if has_any_audio {
+        args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "160k".into()]);
+    }
+    if ext == "mp4" || ext == "mov" {
+        args.extend(["-movflags".into(), "+faststart".into()]);
+    }
+    args.push(out_path.to_string_lossy().to_string());
+
+    run_ffmpeg_progress(&st.ffmpeg_path, &args, total_dur.max(1.0), 5, 92, "Merging clips...", &mut on_progress).await?;
+    on_progress(100, "Merged!".to_string());
+    let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+    Ok(ExportResult {
+        ok: true,
+        filename: out_path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+        output_path: out_path.to_string_lossy().to_string(),
+        size: out_size,
+        original_size: orig_total,
+        message: format!("Merged {n} clips"),
+    })
+}
+
+pub async fn mux_video_audio<F>(
+    bin_dir: &Path,
+    out_dir: &Path,
+    req: MuxAudioReq,
+    mut on_progress: F,
+) -> Result<ExportResult, String>
+where
+    F: FnMut(u32, String),
+{
+    let st = locate_ffmpeg(bin_dir);
+    if !st.ready {
+        return Err("Video engine is not installed yet".to_string());
+    }
+    let vinfo = probe_media(bin_dir, &req.video_path).await?;
+    let stem = Path::new(&req.video_path).file_stem().and_then(|s| s.to_str()).unwrap_or("video");
+    let out_path = unique_output_path(out_dir, stem, "muxed", "mp4");
+    let vol = req.audio_volume.clamp(0.1, 2.5);
+
+    let mut args = vec![
+        "-i".into(), req.video_path.clone(),
+        "-i".into(), req.audio_path.clone(),
+    ];
+
+    if req.mix_original && vinfo.has_audio {
+        let fc = format!("[1:a]volume={vol:.2}[a1];[0:a][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]");
+        args.extend([
+            "-filter_complex".into(), fc,
+            "-map".into(), "0:v:0".into(),
+            "-map".into(), "[aout]".into(),
+            "-c:v".into(), "copy".into(),
+            "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into(),
+        ]);
+    } else {
+        args.extend([
+            "-map".into(), "0:v:0".into(),
+            "-map".into(), "1:a:0".into(),
+            "-c:v".into(), "copy".into(),
+            "-af".into(), format!("volume={vol:.2}"),
+            "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into(),
+        ]);
+    }
+    if req.shortest {
+        args.push("-shortest".into());
+    }
+    args.extend(["-movflags".into(), "+faststart".into(), out_path.to_string_lossy().to_string()]);
+
+    run_ffmpeg_progress(&st.ffmpeg_path, &args, vinfo.duration.max(1.0), 10, 88, "Combining video & audio...", &mut on_progress).await?;
+    on_progress(100, "Done!".to_string());
+    let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+    Ok(ExportResult {
+        ok: true,
+        filename: out_path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+        output_path: out_path.to_string_lossy().to_string(),
+        size: out_size,
+        original_size: vinfo.size,
+        message: if req.mix_original { "Audio mixed" } else { "Audio replaced" }.to_string(),
     })
 }

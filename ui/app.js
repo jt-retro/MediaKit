@@ -5,6 +5,7 @@
   let activeTool = "trim";
   let ffReady = false;
   let lastResultPath = "";
+  const recentExports = [];
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
@@ -35,6 +36,29 @@
     $("jobFill").style.width = `${Math.max(0, Math.min(100, pct))}%`;
   }
 
+  function renderExportsModal() {
+    const badge = $("exportsBadge");
+    badge.textContent = recentExports.length;
+    badge.style.display = recentExports.length ? "inline-block" : "none";
+    const box = $("exportsList");
+    if (!recentExports.length) {
+      box.innerHTML = `<div style="text-align:center;color:var(--text-2);padding:24px 0;font-size:12.5px">No exports yet in this session.</div>`;
+      return;
+    }
+    box.innerHTML = recentExports.map((it, i) => `
+      <div class="conv-row">
+        <div style="min-width:0;flex:1">
+          <div class="conv-name">${esc(it.filename)}</div>
+          <div class="conv-sub">${fmtSize(it.size)} · ${esc(it.time)}</div>
+        </div>
+        <div class="row">
+          ${isImagePath(it.output_path) ? `<button class="btn btn-sm" data-exp-edit="${i}">Edit</button>` : ""}
+          <button class="btn btn-sm" data-exp-rev="${i}">Folder</button>
+        </div>
+      </div>
+    `).join("");
+  }
+
   function showResult(res) {
     lastResultPath = res.output_path || "";
     const diff = res.original_size > 0
@@ -42,7 +66,31 @@
       : ` (${fmtSize(res.size)})`;
     $("resultMsg").textContent = `${res.message}: ${res.filename}${diff}`;
     $("resultBar").classList.add("show");
+    if (res.output_path) {
+      recentExports.unshift({
+        filename: res.filename,
+        output_path: res.output_path,
+        size: res.size,
+        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      });
+      if (recentExports.length > 30) recentExports.pop();
+      renderExportsModal();
+    }
   }
+
+  $("btnOpenExports").onclick = () => { renderExportsModal(); $("exportsModal").classList.add("show"); };
+  $("btnCloseExports").onclick = () => $("exportsModal").classList.remove("show");
+  $("exportsModal").onclick = (e) => { if (e.target.id === "exportsModal") $("exportsModal").classList.remove("show"); };
+  $("btnExpOpenDir").onclick = () => invoke("open_output_dir");
+  $("exportsList").addEventListener("click", (e) => {
+    const rev = e.target.closest("[data-exp-rev]");
+    if (rev) { const it = recentExports[Number(rev.dataset.expRev)]; if (it) invoke("reveal_file", { path: it.output_path }); return; }
+    const ed = e.target.closest("[data-exp-edit]");
+    if (ed) {
+      const it = recentExports[Number(ed.dataset.expEdit)];
+      if (it) { $("exportsModal").classList.remove("show"); switchTool("photo"); loadPhotoPath(it.output_path); }
+    }
+  });
 
   $("btnResReveal").onclick = () => { if (lastResultPath) invoke("reveal_file", { path: lastResultPath }); };
   $("btnResClose").onclick = () => $("resultBar").classList.remove("show");
@@ -58,38 +106,59 @@
     if (b) switchTool(b.dataset.tool);
   });
 
+  function friendlyGpuName(enc) {
+    if (enc === "h264_nvenc") return "NVIDIA NVENC";
+    if (enc === "h264_amf") return "AMD AMF";
+    if (enc === "h264_qsv") return "Intel QuickSync";
+    return "CPU";
+  }
+
   function updateFfUI(st) {
     ffReady = !!(st && st.ready);
     $("ffDot").classList.toggle("ok", ffReady);
-    $("ffText").textContent = ffReady ? `FFmpeg Ready (${st.source})` : "Setup FFmpeg";
+    $("ffText").textContent = ffReady ? "Installed" : "Not installed";
+    $("btnSettingsFf").textContent = ffReady ? "Reinstall" : "Install";
     $("ffBanner").classList.toggle("show", !ffReady);
+    $("gpuEncText").textContent = ffReady ? friendlyGpuName(st.gpu_encoder) : "—";
   }
 
   async function refreshConfig() {
     try {
       const cfg = await invoke("get_app_config");
       updateFfUI(cfg.ffmpeg);
+      $("chkUseGpu").checked = cfg.use_gpu !== false;
       $("outDirPath").textContent = cfg.output_dir;
       $("outDirPath").title = cfg.output_dir;
     } catch {}
   }
 
+  $("chkUseGpu").onchange = async () => {
+    const on = $("chkUseGpu").checked;
+    await invoke("set_use_gpu", { enabled: on });
+    toast(on ? "GPU encoding enabled" : "Switched to CPU encoding");
+  };
+
   async function triggerDownloadFfmpeg() {
     $("btnDownloadFf").disabled = true;
-    setJob(true, 1, "Starting FFmpeg download...");
+    $("btnSettingsFf").disabled = true;
+    setJob(true, 1, "Downloading video engine...");
     try {
       const st = await invoke("download_ffmpeg");
       updateFfUI(st);
-      toast("Portable FFmpeg installed!");
+      toast("Video engine installed");
     } catch (e) {
-      toast("FFmpeg download failed: " + e);
+      toast("Download failed: " + e);
     } finally {
       setJob(false);
       $("btnDownloadFf").disabled = false;
+      $("btnSettingsFf").disabled = false;
     }
   }
   $("btnDownloadFf").onclick = triggerDownloadFfmpeg;
-  $("btnFfStatus").onclick = () => { if (!ffReady) triggerDownloadFfmpeg(); else toast("FFmpeg is ready"); };
+  $("btnSettingsFf").onclick = triggerDownloadFfmpeg;
+  $("btnOpenSettings").onclick = () => $("settingsModal").classList.add("show");
+  $("btnCloseSettings").onclick = () => $("settingsModal").classList.remove("show");
+  $("settingsModal").onclick = (e) => { if (e.target.id === "settingsModal") $("settingsModal").classList.remove("show"); };
   $("btnOpenOut").onclick = () => invoke("open_output_dir");
   $("btnChangeOut").onclick = async () => {
     const p = await invoke("pick_output_dir");
@@ -97,6 +166,14 @@
       $("outDirPath").textContent = p;
       $("outDirPath").title = p;
       toast("Output folder updated");
+    }
+  };
+  $("btnResetOut").onclick = async () => {
+    const p = await invoke("reset_output_dir");
+    if (p) {
+      $("outDirPath").textContent = p;
+      $("outDirPath").title = p;
+      toast("Output folder reset");
     }
   };
 
@@ -339,6 +416,8 @@
     $("trimStageWrap").classList.add("show");
     $("trimTimeline").classList.add("show");
     $("btnTrimExport").disabled = false;
+    $("btnTrimGrab").style.display = "inline-flex";
+    $("btnTrimEditFrame").style.display = "inline-flex";
     $("btnTrimToGif").style.display = "inline-flex";
     $("btnTrimToDiscord").style.display = "inline-flex";
     trimVid.src = convertFileSrc(path);
@@ -405,6 +484,37 @@
     const v = parseFloat($("trimSpeed").value);
     $("trimSpeedVal").textContent = v.toFixed(2).replace(/\.00$/, ".0") + "x";
     trimVid.playbackRate = v;
+  };
+  function captureCurrentVideoFrameCanvas() {
+    const w = trimVid.videoWidth || 0, h = trimVid.videoHeight || 0;
+    if (!w || !h) return null;
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    c.getContext("2d").drawImage(trimVid, 0, 0, w, h);
+    return c;
+  }
+  $("btnTrimGrab").onclick = async () => {
+    const c = captureCurrentVideoFrameCanvas();
+    if (!c) return;
+    const res = await invoke("save_canvas_image", {
+      dataB64: c.toDataURL("image/png"),
+      stem: fileStemOf(trimPath) + "_frame",
+      ext: "png",
+      copyClipboard: true,
+    });
+    showResult(res);
+    toast("Frame saved & copied to clipboard");
+  };
+  $("btnTrimEditFrame").onclick = () => {
+    const c = captureCurrentVideoFrameCanvas();
+    if (!c) return;
+    const img = new Image();
+    img.onload = () => {
+      switchTool("photo");
+      loadPhotoFromImage(img, fileStemOf(trimPath) + "_frame.png");
+      toast("Frame opened in Photo Editor");
+    };
+    img.src = c.toDataURL("image/png");
   };
   $("btnTrimToGif").onclick = () => {
     if (!trimPath) return;
@@ -636,7 +746,7 @@
     $("dcEstimate").innerHTML = `
       <div>Original: <b>${fmtSize(dcInfo.size)}</b> · Clip: <b>${dur.toFixed(1)}s</b></div>
       <div>Video bitrate: <b>${vid} kbps</b> · Audio: <b>${aud ? aud + " kbps" : "Muted"}</b></div>
-      <div>Output resolution: <b>${resLbl}</b> (2-pass H.264)</div>
+      <div>Output resolution: <b>${resLbl}</b></div>
     `;
   }
 
@@ -683,7 +793,7 @@
   $("btnDcExport").onclick = async () => {
     if (!dcPath) return;
     $("btnDcExport").disabled = true;
-    setJob(true, 2, "Starting 2-pass compression...");
+    setJob(true, 2, "Compressing video...");
     try {
       const res = await invoke("run_discord_fit", {
         req: {
@@ -862,7 +972,93 @@
     finally { setJob(false); $("btnAudExport").disabled = false; }
   };
 
-  // ==================== 5. PHOTO EDITOR (PHOTOPEA / PHOTOSHOP + INDEXED COLOR) ====================
+  // ==================== 4B. MERGE & MUX ====================
+  let mergeMode = "join", mergeClips = [], muxVidPath = "", muxAudPath = "";
+
+  function setMergeMode(m) {
+    mergeMode = m;
+    document.querySelectorAll("#mergeModeSeg .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mm === m));
+    $("mergeJoinStage").style.display = m === "join" ? "flex" : "none";
+    $("mergeMuxStage").style.display = m === "mux" ? "flex" : "none";
+    $("mergeJoinOpts").style.display = m === "join" ? "flex" : "none";
+    $("mergeMuxOpts").style.display = m === "mux" ? "flex" : "none";
+    $("btnMergeAdd").style.display = m === "join" ? "inline-flex" : "none";
+    $("btnMergeClear").style.display = m === "join" ? "inline-flex" : "none";
+    $("btnMergeRun").textContent = m === "join" ? "Merge Clips" : "Combine Video & Audio";
+    updateMergeReady();
+  }
+
+  function updateMergeReady() {
+    $("btnMergeRun").disabled = mergeMode === "join" ? mergeClips.length < 2 : !(muxVidPath && muxAudPath);
+  }
+
+  function renderMergeList() {
+    const has = mergeClips.length > 0;
+    $("mergeEmpty").style.display = has ? "none" : "flex";
+    $("mergeList").classList.toggle("show", has);
+    $("mergeList").innerHTML = mergeClips.map((p, i) => `
+      <div class="conv-row">
+        <div style="min-width:0;flex:1">
+          <div class="conv-name">${i + 1}. ${esc(fileNameOf(p))}</div>
+          <div class="conv-sub">${esc(p)}</div>
+        </div>
+        <div class="row">
+          ${i > 0 ? `<button class="btn btn-sm" data-mup="${i}">↑</button>` : ""}
+          ${i < mergeClips.length - 1 ? `<button class="btn btn-sm" data-mdn="${i}">↓</button>` : ""}
+          <button class="btn btn-sm" data-mdel="${i}">×</button>
+        </div>
+      </div>
+    `).join("");
+    updateMergeReady();
+  }
+
+  $("mergeModeSeg").addEventListener("click", (e) => { const b = e.target.closest("[data-mm]"); if (b) setMergeMode(b.dataset.mm); });
+  const pickMergeVideos = async () => {
+    const list = await invoke("pick_files", { title: "Select Videos to Join", multi: true, filterKind: "video" });
+    if (list.length) { mergeClips.push(...list); renderMergeList(); }
+  };
+  $("btnMergeAdd").onclick = pickMergeVideos;
+  $("mergeEmpty").onclick = pickMergeVideos;
+  $("btnMergeClear").onclick = () => { mergeClips = []; renderMergeList(); };
+  $("mergeList").addEventListener("click", (e) => {
+    const up = e.target.closest("[data-mup]");
+    if (up) { const i = Number(up.dataset.mup); [mergeClips[i - 1], mergeClips[i]] = [mergeClips[i], mergeClips[i - 1]]; renderMergeList(); return; }
+    const dn = e.target.closest("[data-mdn]");
+    if (dn) { const i = Number(dn.dataset.mdn); [mergeClips[i + 1], mergeClips[i]] = [mergeClips[i], mergeClips[i + 1]]; renderMergeList(); return; }
+    const del = e.target.closest("[data-mdel]");
+    if (del) { mergeClips.splice(Number(del.dataset.mdel), 1); renderMergeList(); }
+  });
+  $("btnMuxPickVid").onclick = async () => {
+    const list = await invoke("pick_files", { title: "Select Video", multi: false, filterKind: "video" });
+    if (list[0]) { muxVidPath = list[0]; $("muxVidName").textContent = fileNameOf(list[0]); updateMergeReady(); }
+  };
+  $("btnMuxPickAud").onclick = async () => {
+    const list = await invoke("pick_files", { title: "Select Audio Track", multi: false, filterKind: "audio" });
+    if (list[0]) { muxAudPath = list[0]; $("muxAudName").textContent = fileNameOf(list[0]); updateMergeReady(); }
+  };
+  $("muxVol").oninput = () => $("muxVolVal").textContent = $("muxVol").value + "%";
+  $("btnMergeRun").onclick = async () => {
+    $("btnMergeRun").disabled = true;
+    setJob(true, 5, mergeMode === "join" ? "Merging clips..." : "Combining video & audio...");
+    try {
+      const res = mergeMode === "join"
+        ? await invoke("run_merge_videos", { req: { video_paths: mergeClips, output_ext: $("mergeExt").value } })
+        : await invoke("run_mux_audio", {
+            req: {
+              video_path: muxVidPath,
+              audio_path: muxAudPath,
+              mix_original: $("chkMuxMix").checked,
+              audio_volume: (parseInt($("muxVol").value, 10) || 100) / 100,
+              shortest: $("chkMuxShort").checked,
+            },
+          });
+      showResult(res);
+      toast(res.message);
+    } catch (e) { toast("Error: " + e); }
+    finally { setJob(false); updateMergeReady(); }
+  };
+
+  // ==================== 5. PHOTO EDITOR ====================
   const phCanvas = $("phCanvas");
   const phCtx = phCanvas.getContext("2d", { willReadFrequently: true });
   let phBaseCanvas = null, phName = "Photo", phHistory = [], phRedo = [];
@@ -1319,8 +1515,10 @@
     b.classList.add("active");
     phDrawTool = b.dataset.dt;
     $("phTextRow").style.display = phDrawTool === "text" ? "flex" : "none";
+    $("phWandRow").style.display = phDrawTool === "wand" ? "flex" : "none";
     phCanvas.style.cursor = phDrawTool === "none" ? "default" : "crosshair";
   });
+  $("sWandTol").oninput = () => $("vWandTol").textContent = $("sWandTol").value;
   $("phColors").addEventListener("click", (e) => {
     const b = e.target.closest("[data-c]");
     if (!b) return;
@@ -1394,6 +1592,49 @@
     const sz = parseInt($("sDrawSize").value, 10) || 8;
     const alpha = (parseInt($("sDrawAlpha").value, 10) || 100) / 100;
     const bctx = phBaseCanvas.getContext("2d");
+
+    if (phDrawTool === "wand") {
+      const sx = Math.max(0, Math.min(phBaseCanvas.width - 1, Math.floor(pt.x)));
+      const sy = Math.max(0, Math.min(phBaseCanvas.height - 1, Math.floor(pt.y)));
+      const w = phBaseCanvas.width, h = phBaseCanvas.height;
+      const imgData = bctx.getImageData(0, 0, w, h);
+      const d = imgData.data;
+      const si = (sy * w + sx) * 4;
+      const tr = d[si], tg = d[si + 1], tb = d[si + 2], ta = d[si + 3];
+      if (ta === 0) return;
+      const tol = parseInt($("sWandTol").value, 10) || 32;
+      const maxDistSq = tol * tol * 3;
+      const match = (idx) => {
+        if (d[idx + 3] === 0) return false;
+        const dr = d[idx] - tr, dg = d[idx + 1] - tg, db = d[idx + 2] - tb;
+        return (dr * dr + dg * dg + db * db) <= maxDistSq;
+      };
+      if ($("chkWandContig").checked) {
+        const seen = new Uint8Array(w * h);
+        const stack = [sy * w + sx];
+        seen[sy * w + sx] = 1;
+        while (stack.length) {
+          const p = stack.pop();
+          const idx = p * 4;
+          if (!match(idx)) continue;
+          d[idx + 3] = 0;
+          const x = p % w, y = (p - x) / w;
+          if (x > 0 && !seen[p - 1]) { seen[p - 1] = 1; stack.push(p - 1); }
+          if (x < w - 1 && !seen[p + 1]) { seen[p + 1] = 1; stack.push(p + 1); }
+          if (y > 0 && !seen[p - w]) { seen[p - w] = 1; stack.push(p - w); }
+          if (y < h - 1 && !seen[p + w]) { seen[p + w] = 1; stack.push(p + w); }
+        }
+      } else {
+        for (let i = 0; i < d.length; i += 4) {
+          if (match(i)) d[i + 3] = 0;
+        }
+      }
+      bctx.putImageData(imgData, 0, 0);
+      pushPhHistory();
+      renderPhoto();
+      toast("Background removed");
+      return;
+    }
 
     if (phDrawTool === "eyedrop") {
       const px = phCtx.getImageData(Math.floor(pt.x), Math.floor(pt.y), 1, 1).data;
@@ -1840,14 +2081,15 @@
     const fmt = $("convFmt").value;
     const quality = $("convQual").value;
     const maxH = parseInt($("convMaxH").value, 10) || 0;
+    const stripMeta = $("chkConvStrip").checked;
     let doneCount = 0;
-    for (let i = 0; i < convQueue.length; i++) {
-      const it = convQueue[i];
+    const isImgTarget = ["png", "jpg", "webp", "bmp", "ico"].includes(fmt);
+
+    const runOne = async (it) => {
       it.badge = "Converting..."; it.status = ""; renderConvList();
-      setJob(true, Math.round((i / convQueue.length) * 100), `Converting ${it.name} (${i + 1}/${convQueue.length})...`);
       try {
         const res = await invoke("run_convert_file", {
-          req: { input_path: it.path, target_format: fmt, quality, max_height: maxH },
+          req: { input_path: it.path, target_format: fmt, quality, max_height: maxH, strip_metadata: stripMeta },
         });
         it.status = "done";
         it.badge = fmtSize(res.size);
@@ -1860,6 +2102,17 @@
         it.detail = String(e);
       }
       renderConvList();
+    };
+
+    if (isImgTarget && convQueue.length > 1) {
+      // Parallel batch image conversion across CPU cores!
+      setJob(true, 15, `Converting ${convQueue.length} images in parallel...`);
+      await Promise.all(convQueue.map(runOne));
+    } else {
+      for (let i = 0; i < convQueue.length; i++) {
+        setJob(true, Math.round((i / convQueue.length) * 100), `Converting ${convQueue[i].name} (${i + 1}/${convQueue.length})...`);
+        await runOne(convQueue[i]);
+      }
     }
     setJob(false);
     $("btnConvRun").disabled = false;
@@ -1877,6 +2130,16 @@
       else loadGifVideo(paths[0]);
     } else if (activeTool === "discord") loadDiscordVideo(paths[0]);
     else if (activeTool === "audio") loadAudioFile(paths[0]);
+    else if (activeTool === "merge") {
+      if (mergeMode === "join") { mergeClips.push(...paths); renderMergeList(); }
+      else {
+        for (const p of paths) {
+          if (/\.(mp3|wav|flac|ogg|m4a|aac|opus|wma)$/i.test(p)) { muxAudPath = p; $("muxAudName").textContent = fileNameOf(p); }
+          else { muxVidPath = p; $("muxVidName").textContent = fileNameOf(p); }
+        }
+        updateMergeReady();
+      }
+    }
     else if (activeTool === "photo") { if (isImagePath(paths[0])) loadPhotoPath(paths[0]); else toast("Drop an image file"); }
     else if (activeTool === "collage") addCollagePaths(paths);
     else if (activeTool === "convert") addConvPaths(paths);
