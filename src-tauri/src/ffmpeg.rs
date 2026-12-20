@@ -83,7 +83,19 @@ pub struct VideoToGifReq {
     pub crop_w: Option<u32>,
     pub crop_h: Option<u32>,
     pub max_mb: f64, // 0 = no cap
+    #[serde(default = "default_gif_colors")]
+    pub max_colors: u32, // 16..256
+    #[serde(default = "default_gif_dither")]
+    pub dither: String, // bayer, floyd_steinberg, none
+    #[serde(default = "default_gif_stats")]
+    pub stats_mode: String, // diff, full, single
+    #[serde(default)]
+    pub loop_count: i32, // 0 = forever, 1..N
 }
+
+fn default_gif_colors() -> u32 { 256 }
+fn default_gif_dither() -> String { "bayer".to_string() }
+fn default_gif_stats() -> String { "diff".to_string() }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ImagesToGifReq {
@@ -114,6 +126,24 @@ pub struct AudioTrimReq {
     pub fade_in: f64,
     pub fade_out: f64,
     pub speed: f64,
+    #[serde(default)]
+    pub normalize: bool,
+    #[serde(default)]
+    pub denoise: bool,
+    #[serde(default)]
+    pub trim_silence: bool,
+    #[serde(default)]
+    pub reverse: bool,
+    #[serde(default)]
+    pub bass_db: f64,
+    #[serde(default)]
+    pub treble_db: f64,
+    #[serde(default)]
+    pub pitch_semitones: f64,
+    #[serde(default)]
+    pub channels: u32, // 0 = keep, 1 = mono, 2 = stereo
+    #[serde(default)]
+    pub sample_rate: u32, // 0 = keep, 44100, 48000
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -698,17 +728,35 @@ where
         }
 
         let base_vf = chain.join(",");
+        let max_colors = req.max_colors.clamp(16, 256);
+        let stats_mode = match req.stats_mode.as_str() {
+            "full" => "full",
+            "single" => "single",
+            _ => "diff",
+        };
+        let dither_opt = match req.dither.as_str() {
+            "floyd_steinberg" => "dither=floyd_steinberg",
+            "none" => "dither=none",
+            _ => "dither=bayer:bayer_scale=3",
+        };
+        let pal_gen = format!("palettegen=max_colors={max_colors}:stats_mode={stats_mode}");
+        let pal_use = if stats_mode == "single" {
+            format!("paletteuse=new=1:{dither_opt}")
+        } else {
+            format!("paletteuse={dither_opt}")
+        };
+
         let complex = if req.boomerang {
             format!(
-                "[0:v]{base_vf},split[fwd][rev0];[rev0]reverse[rev];[fwd][rev]concat=n=2:v=1:a=0,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3"
+                "[0:v]{base_vf},split[fwd][rev0];[rev0]reverse[rev];[fwd][rev]concat=n=2:v=1:a=0,split[s0][s1];[s0]{pal_gen}[p];[s1][p]{pal_use}"
             )
         } else if req.reverse {
             format!(
-                "[0:v]{base_vf},reverse,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3"
+                "[0:v]{base_vf},reverse,split[s0][s1];[s0]{pal_gen}[p];[s1][p]{pal_use}"
             )
         } else {
             format!(
-                "[0:v]{base_vf},split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3"
+                "[0:v]{base_vf},split[s0][s1];[s0]{pal_gen}[p];[s1][p]{pal_use}"
             )
         };
 
@@ -719,13 +767,14 @@ where
         if req.end > req.start + 0.05 {
             args.extend(["-t".into(), format!("{:.3}", req.end - req.start)]);
         }
+        let loop_val = req.loop_count.max(0).to_string();
         args.extend([
             "-i".into(),
             req.input_path.clone(),
             "-filter_complex".into(),
             complex,
             "-loop".into(),
-            "0".into(),
+            loop_val,
             out_path.to_string_lossy().to_string(),
         ]);
 
@@ -987,11 +1036,35 @@ where
     args.push("-vn".into());
 
     let mut af: Vec<String> = Vec::new();
+    if req.denoise {
+        af.push("afftdn=nf=-25".to_string());
+    }
+    if req.trim_silence {
+        af.push("silenceremove=start_periods=1:start_silence=0.1:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_silence=0.1:start_threshold=-45dB,areverse".to_string());
+    }
+    if req.bass_db.abs() > 0.2 {
+        af.push(format!("bass=g={:.1}", req.bass_db.clamp(-12.0, 12.0)));
+    }
+    if req.treble_db.abs() > 0.2 {
+        af.push(format!("treble=g={:.1}", req.treble_db.clamp(-12.0, 12.0)));
+    }
+    if req.pitch_semitones.abs() > 0.1 {
+        let factor = 2.0f64.powf(req.pitch_semitones.clamp(-12.0, 12.0) / 12.0);
+        let base_sr = if req.sample_rate > 0 { req.sample_rate } else { 48000 };
+        let shifted = ((base_sr as f64) * factor).round() as u32;
+        af.push(format!("asetrate={shifted},aresample={base_sr},{}", atempo_chain(1.0 / factor)));
+    }
     if req.volume_db.abs() > 0.1 {
         af.push(format!("volume={:.1}dB", req.volume_db));
     }
     if (speed - 1.0).abs() > 0.01 {
         af.push(atempo_chain(speed));
+    }
+    if req.reverse {
+        af.push("areverse".to_string());
+    }
+    if req.normalize {
+        af.push("loudnorm=I=-16:TP=-1.5:LRA=11".to_string());
     }
     if req.fade_in > 0.05 {
         af.push(format!("afade=t=in:st=0:d={:.2}", req.fade_in));
@@ -1001,6 +1074,12 @@ where
     }
     if !af.is_empty() {
         args.extend(["-af".into(), af.join(",")]);
+    }
+    if req.channels == 1 || req.channels == 2 {
+        args.extend(["-ac".into(), req.channels.to_string()]);
+    }
+    if req.sample_rate == 44100 || req.sample_rate == 48000 {
+        args.extend(["-ar".into(), req.sample_rate.to_string()]);
     }
 
     let br = format!("{}k", req.bitrate_kbps.clamp(64, 320));
@@ -1123,6 +1202,10 @@ where
                 crop_w: None,
                 crop_h: None,
                 max_mb: 0.0,
+                max_colors: 256,
+                dither: "bayer".to_string(),
+                stats_mode: "diff".to_string(),
+                loop_count: 0,
             },
             on_progress,
         )
@@ -1144,6 +1227,15 @@ where
                 fade_in: 0.0,
                 fade_out: 0.0,
                 speed: 1.0,
+                normalize: false,
+                denoise: false,
+                trim_silence: false,
+                reverse: false,
+                bass_db: 0.0,
+                treble_db: 0.0,
+                pitch_semitones: 0.0,
+                channels: 0,
+                sample_rate: 0,
             },
             on_progress,
         )

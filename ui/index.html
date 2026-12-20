@@ -128,23 +128,28 @@
           </div>
 
           <div class="timeline-bar" id="trimTimeline">
+            <div class="tl-ruler" id="trimRuler"></div>
             <div class="tl-track" id="trimTrack">
               <div class="tl-range" id="trimRange"></div>
               <div class="tl-playhead" id="trimPlayhead"></div>
               <div class="tl-handle in" id="trimHandleIn" title="Drag Start"></div>
               <div class="tl-handle out" id="trimHandleOut" title="Drag End"></div>
             </div>
-            <div class="row" style="justify-content:space-between">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap">
               <div class="row">
                 <button class="btn btn-sm btn-primary" id="btnTrimPlay">Play</button>
+                <button class="btn btn-sm" id="btnTrimPrevF" title="Previous frame (-1f)">-1f</button>
+                <button class="btn btn-sm" id="btnTrimNextF" title="Next frame (+1f)">+1f</button>
                 <button class="btn btn-sm" id="btnTrimSetIn">Set In</button>
                 <button class="btn btn-sm" id="btnTrimSetOut">Set Out</button>
                 <button class="btn btn-sm" id="btnTrimResetRange">Full</button>
+                <label class="chk-row" style="margin-left:4px"><input type="checkbox" id="chkTrimLoop" checked /> Loop</label>
               </div>
-              <div class="row mono" style="font-size:12px;color:var(--text-1)">
+              <div class="row mono" style="font-size:11.5px;color:var(--text-1)">
                 <span id="trimTimeCur">00:00.0</span>
-                <span>/</span>
-                <span id="trimTimeSel" style="color:var(--text-0)">00:00.0 – 00:00.0</span>
+                <span>In:</span><input class="input mono time-in" id="trimInNum" type="number" min="0" step="0.1" value="0" />
+                <span>Out:</span><input class="input mono time-in" id="trimOutNum" type="number" min="0" step="0.1" value="0" />
+                <span id="trimTimeSel" style="color:var(--text-0)">0.0s</span>
               </div>
             </div>
           </div>
@@ -238,6 +243,14 @@
 
             <div class="media-stage-wrap" id="gifStageWrap">
               <video id="gifVideo" preload="metadata" loop></video>
+              <div class="crop-overlay" id="gifCropOverlay">
+                <div class="crop-box" id="gifCropBox">
+                  <div class="crop-handle nw" data-h="nw"></div>
+                  <div class="crop-handle ne" data-h="ne"></div>
+                  <div class="crop-handle sw" data-h="sw"></div>
+                  <div class="crop-handle se" data-h="se"></div>
+                </div>
+              </div>
             </div>
 
             <div class="canvas-stage" id="gifResultStage">
@@ -246,19 +259,25 @@
           </div>
 
           <div class="timeline-bar" id="gifTimeline">
+            <div class="tl-ruler" id="gifRuler"></div>
             <div class="tl-track" id="gifTrack">
               <div class="tl-range" id="gifRange"></div>
               <div class="tl-playhead" id="gifPlayhead"></div>
               <div class="tl-handle in" id="gifHandleIn"></div>
               <div class="tl-handle out" id="gifHandleOut"></div>
             </div>
-            <div class="row" style="justify-content:space-between">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap">
               <div class="row">
                 <button class="btn btn-sm btn-primary" id="btnGifPlay">Play</button>
                 <button class="btn btn-sm" id="btnGifSetIn">Set In</button>
                 <button class="btn btn-sm" id="btnGifSetOut">Set Out</button>
+                <button class="btn btn-sm" id="btnGifBackVid" style="display:none">Back to Video</button>
               </div>
-              <span class="mono" style="font-size:12px;color:var(--text-1)" id="gifTimeSel">00:00.0 – 00:00.0</span>
+              <div class="row mono" style="font-size:11.5px;color:var(--text-1)">
+                <span>In:</span><input class="input mono time-in" id="gifInNum" type="number" min="0" step="0.1" value="0" />
+                <span>Out:</span><input class="input mono time-in" id="gifOutNum" type="number" min="0" step="0.1" value="0" />
+                <span id="gifTimeSel" style="color:var(--text-0)">0.0s</span>
+              </div>
             </div>
           </div>
 
@@ -270,7 +289,7 @@
             <div class="sec">
               <div class="slider-row">
                 <div class="slider-top"><span>FPS</span><strong id="gifFpsVal">15 fps</strong></div>
-                <input type="range" id="gifFps" min="6" max="30" step="1" value="15" />
+                <input type="range" id="gifFps" min="5" max="30" step="1" value="15" />
               </div>
               <div class="sec-lbl" style="margin-top:4px">Width</div>
               <div class="grid-4" id="gifWidthGrid">
@@ -281,20 +300,59 @@
               </div>
               <div class="slider-row" style="margin-top:4px">
                 <div class="slider-top"><span>Speed</span><strong id="gifSpeedVal">1.0x</strong></div>
-                <input type="range" id="gifSpeed" min="0.5" max="3" step="0.25" value="1" />
+                <input type="range" id="gifSpeed" min="0.25" max="4" step="0.25" value="1" />
               </div>
             </div>
 
             <div class="sec">
-              <div class="sec-lbl">Loop Style</div>
-              <label class="chk-row"><input type="checkbox" id="chkGifReverse" /> Reverse playback</label>
-              <label class="chk-row"><input type="checkbox" id="chkGifBoomerang" /> Boomerang (forward + reverse)</label>
+              <div class="sec-lbl">
+                <span>Crop GIF</span>
+                <label class="chk-row" style="text-transform:none"><input type="checkbox" id="chkGifCrop" /> Enable</label>
+              </div>
+              <div class="grid-4" id="gifAspectGrid">
+                <button class="chip active" data-ar="0">Free</button>
+                <button class="chip" data-ar="1">1:1</button>
+                <button class="chip" data-ar="1.7778">16:9</button>
+                <button class="chip" data-ar="0.5625">9:16</button>
+              </div>
             </div>
 
             <div class="sec">
-              <div class="sec-lbl">Meme Caption (optional)</div>
-              <input class="input" id="gifTopText" placeholder="Top text..." />
-              <input class="input" id="gifBottomText" placeholder="Bottom text..." />
+              <div class="sec-lbl">Ezgif Quality &amp; Palette</div>
+              <div class="grid-2">
+                <select class="select" id="gifStatsMode" title="Palette generation method">
+                  <option value="diff" selected>Palette: Global Diff</option>
+                  <option value="single">Palette: Per-Frame (Sharpest)</option>
+                  <option value="full">Palette: Global Full</option>
+                </select>
+                <select class="select" id="gifDither" title="Dithering">
+                  <option value="bayer" selected>Dither: Bayer</option>
+                  <option value="floyd_steinberg">Dither: Smooth</option>
+                  <option value="none">Dither: None (Small)</option>
+                </select>
+              </div>
+              <div class="grid-2">
+                <select class="select" id="gifColors">
+                  <option value="256" selected>256 Colors</option>
+                  <option value="128">128 Colors</option>
+                  <option value="64">64 Colors</option>
+                  <option value="32">32 Colors (Tiny)</option>
+                </select>
+                <select class="select" id="gifLoopCount">
+                  <option value="0" selected>Loop: Forever</option>
+                  <option value="1">Play Once</option>
+                  <option value="2">Loop 2x</option>
+                  <option value="3">Loop 3x</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Effects</div>
+              <label class="chk-row"><input type="checkbox" id="chkGifReverse" /> Reverse playback</label>
+              <label class="chk-row"><input type="checkbox" id="chkGifBoomerang" /> Boomerang (forward + reverse)</label>
+              <input class="input" id="gifTopText" placeholder="Top meme text..." />
+              <input class="input" id="gifBottomText" placeholder="Bottom meme text..." />
             </div>
 
             <div class="sec">
@@ -432,19 +490,28 @@
                 <strong id="audFileName" style="font-size:14px">—</strong>
                 <span class="mono" style="font-size:12px;color:var(--text-1)" id="audTimeLbl">00:00.0 – 00:00.0</span>
               </div>
-              <div class="wave-canvas-box">
+              <div class="wave-canvas-box" id="audWaveBox" style="cursor:pointer">
                 <canvas id="audioWaveCanvas"></canvas>
               </div>
+              <div class="tl-ruler" id="audRuler"></div>
               <div class="tl-track" id="audTrack">
                 <div class="tl-range" id="audRange"></div>
                 <div class="tl-playhead" id="audPlayhead"></div>
                 <div class="tl-handle in" id="audHandleIn"></div>
                 <div class="tl-handle out" id="audHandleOut"></div>
               </div>
-              <div class="row">
-                <button class="btn btn-primary btn-sm" id="btnAudPlay">Play</button>
-                <button class="btn btn-sm" id="btnAudSetIn">Set In</button>
-                <button class="btn btn-sm" id="btnAudSetOut">Set Out</button>
+              <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+                <div class="row">
+                  <button class="btn btn-primary btn-sm" id="btnAudPlay">Play</button>
+                  <button class="btn btn-sm" id="btnAudSetIn">Set In</button>
+                  <button class="btn btn-sm" id="btnAudSetOut">Set Out</button>
+                  <button class="btn btn-sm" id="btnAudFull">Full</button>
+                  <label class="chk-row" style="margin-left:4px"><input type="checkbox" id="chkAudLoop" checked /> Loop</label>
+                </div>
+                <div class="row mono" style="font-size:11.5px;color:var(--text-1)">
+                  <span>In:</span><input class="input mono time-in" id="audInNum" type="number" min="0" step="0.1" value="0" />
+                  <span>Out:</span><input class="input mono time-in" id="audOutNum" type="number" min="0" step="0.1" value="0" />
+                </div>
                 <audio id="audPlayer" style="display:none"></audio>
               </div>
             </div>
@@ -454,7 +521,7 @@
         <aside class="inspector">
           <div class="insp-scroll">
             <div class="sec">
-              <div class="sec-lbl">Format &amp; Bitrate</div>
+              <div class="sec-lbl">Format &amp; Quality</div>
               <div class="grid-2">
                 <select class="select" id="audFormat">
                   <option value="mp3" selected>MP3</option>
@@ -466,28 +533,65 @@
                 </select>
                 <select class="select" id="audBitrate">
                   <option value="320">320 kbps</option>
+                  <option value="256">256 kbps</option>
                   <option value="192" selected>192 kbps</option>
                   <option value="128">128 kbps</option>
+                  <option value="96">96 kbps</option>
+                </select>
+              </div>
+              <div class="grid-2">
+                <select class="select" id="audChannels">
+                  <option value="0" selected>Channels: Orig</option>
+                  <option value="2">Stereo (2ch)</option>
+                  <option value="1">Mono (1ch)</option>
+                </select>
+                <select class="select" id="audSampleRate">
+                  <option value="0" selected>Rate: Orig</option>
+                  <option value="48000">48 kHz</option>
+                  <option value="44100">44.1 kHz</option>
                 </select>
               </div>
             </div>
 
             <div class="sec">
+              <div class="sec-lbl">Cleanup &amp; Mastering</div>
+              <label class="chk-row"><input type="checkbox" id="chkAudNorm" /> Normalize loudness (broadcast)</label>
+              <label class="chk-row"><input type="checkbox" id="chkAudDenoise" /> Noise reduction (mic hiss / hum)</label>
+              <label class="chk-row"><input type="checkbox" id="chkAudTrimSil" /> Trim leading &amp; trailing silence</label>
+              <label class="chk-row"><input type="checkbox" id="chkAudReverse" /> Reverse audio</label>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">EQ &amp; Dynamics</div>
               <div class="slider-row">
-                <div class="slider-top"><span>Volume Boost</span><strong id="audVolVal">0 dB</strong></div>
+                <div class="slider-top"><span>Volume Gain</span><strong id="audVolVal">0 dB</strong></div>
                 <input type="range" id="audVol" min="-20" max="20" step="1" value="0" />
               </div>
               <div class="slider-row">
-                <div class="slider-top"><span>Fade In</span><strong id="audFadeInVal">0.0 s</strong></div>
-                <input type="range" id="audFadeIn" min="0" max="10" step="0.5" value="0" />
+                <div class="slider-top"><span>Bass EQ</span><strong id="audBassVal">0 dB</strong></div>
+                <input type="range" id="audBass" min="-12" max="12" step="1" value="0" />
               </div>
               <div class="slider-row">
-                <div class="slider-top"><span>Fade Out</span><strong id="audFadeOutVal">0.0 s</strong></div>
-                <input type="range" id="audFadeOut" min="0" max="10" step="0.5" value="0" />
+                <div class="slider-top"><span>Treble EQ</span><strong id="audTrebleVal">0 dB</strong></div>
+                <input type="range" id="audTreble" min="-12" max="12" step="1" value="0" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-top"><span>Pitch Shift</span><strong id="audPitchVal">0 st</strong></div>
+                <input type="range" id="audPitch" min="-12" max="12" step="1" value="0" />
               </div>
               <div class="slider-row">
                 <div class="slider-top"><span>Speed</span><strong id="audSpeedVal">1.0x</strong></div>
                 <input type="range" id="audSpeed" min="0.5" max="2" step="0.1" value="1" />
+              </div>
+              <div class="grid-2">
+                <div class="slider-row">
+                  <div class="slider-top"><span>Fade In</span><strong id="audFadeInVal">0.0s</strong></div>
+                  <input type="range" id="audFadeIn" min="0" max="10" step="0.5" value="0" />
+                </div>
+                <div class="slider-row">
+                  <div class="slider-top"><span>Fade Out</span><strong id="audFadeOutVal">0.0s</strong></div>
+                  <input type="range" id="audFadeOut" min="0" max="10" step="0.5" value="0" />
+                </div>
               </div>
             </div>
           </div>
@@ -507,6 +611,7 @@
               <span class="meta-chip" id="phMeta" style="display:none"></span>
             </div>
             <div class="row">
+              <button class="btn btn-sm" id="btnPhCompare" disabled title="Hold to view original">Compare</button>
               <button class="btn btn-sm" id="btnPhUndo" disabled>Undo</button>
               <button class="btn btn-sm" id="btnPhRedo" disabled>Redo</button>
               <button class="btn btn-sm" id="btnPhReset" disabled>Reset</button>
@@ -539,6 +644,7 @@
           <div style="padding:10px 14px 0">
             <div class="seg" id="phTabSeg">
               <button class="seg-btn active" data-pt="adjust">Adjust</button>
+              <button class="seg-btn" data-pt="indexed">Indexed</button>
               <button class="seg-btn" data-pt="crop">Crop</button>
               <button class="seg-btn" data-pt="draw">Draw</button>
             </div>
@@ -548,13 +654,57 @@
             <div class="slider-row"><div class="slider-top"><span>Brightness</span><strong id="vBright">100%</strong></div><input type="range" id="sBright" min="20" max="200" value="100" /></div>
             <div class="slider-row"><div class="slider-top"><span>Contrast</span><strong id="vCont">100%</strong></div><input type="range" id="sCont" min="20" max="200" value="100" /></div>
             <div class="slider-row"><div class="slider-top"><span>Saturation</span><strong id="vSat">100%</strong></div><input type="range" id="sSat" min="0" max="220" value="100" /></div>
+            <div class="slider-row"><div class="slider-top"><span>Hue Rotate</span><strong id="vHue">0°</strong></div><input type="range" id="sHue" min="-180" max="180" value="0" /></div>
             <div class="slider-row"><div class="slider-top"><span>Warmth</span><strong id="vWarm">0</strong></div><input type="range" id="sWarm" min="-50" max="50" value="0" /></div>
+            <div class="slider-row"><div class="slider-top"><span>Sharpen</span><strong id="vSharp">0%</strong></div><input type="range" id="sSharp" min="0" max="100" value="0" /></div>
             <div class="slider-row"><div class="slider-top"><span>Blur</span><strong id="vBlur">0 px</strong></div><input type="range" id="sBlur" min="0" max="20" value="0" /></div>
             <div class="slider-row"><div class="slider-top"><span>Vignette</span><strong id="vVig">0%</strong></div><input type="range" id="sVig" min="0" max="100" value="0" /></div>
             <div class="grid-3">
               <button class="chip" id="btnFxGray">B&amp;W</button>
               <button class="chip" id="btnFxSepia">Sepia</button>
               <button class="chip" id="btnFxInvert">Invert</button>
+            </div>
+          </div>
+
+          <div class="insp-scroll" id="phTabIndexed" style="display:none">
+            <div class="sec">
+              <div class="sec-lbl">Indexed Color (Photoshop Mode)</div>
+              <label style="font-size:12px;color:var(--text-1)">Palette</label>
+              <select class="select" id="idxPalette">
+                <option value="adaptive" selected>Adaptive (Local Perceptual)</option>
+                <option value="exact">Exact / Median-Cut</option>
+                <option value="websafe">Web Safe (216)</option>
+                <option value="grayscale">Grayscale</option>
+                <option value="bw">Black &amp; White (1-bit)</option>
+                <option value="gameboy">Game Boy (4-color)</option>
+              </select>
+              <div class="row" style="margin-top:4px">
+                <span style="font-size:12px;color:var(--text-1)">Colors:</span>
+                <input class="input mono" id="idxColorsNum" type="number" min="2" max="256" value="16" style="width:74px" />
+                <input type="range" id="idxColors" min="2" max="256" value="16" style="flex:1" />
+              </div>
+              <label style="font-size:12px;color:var(--text-1);margin-top:4px">Forced</label>
+              <select class="select" id="idxForced">
+                <option value="none">None</option>
+                <option value="bw" selected>Black and White</option>
+                <option value="primaries">Primaries</option>
+              </select>
+              <label class="chk-row"><input type="checkbox" id="chkIdxTrans" checked /> Transparency</label>
+            </div>
+
+            <div class="sec">
+              <div class="sec-lbl">Dithering Options</div>
+              <select class="select" id="idxDither">
+                <option value="none">None</option>
+                <option value="diffusion" selected>Diffusion (Floyd-Steinberg)</option>
+                <option value="pattern">Pattern (Ordered Bayer 4×4)</option>
+              </select>
+              <div class="slider-row">
+                <div class="slider-top"><span>Dither Amount</span><strong id="vIdxAmt">75%</strong></div>
+                <input type="range" id="idxAmount" min="0" max="100" value="75" />
+              </div>
+              <label class="chk-row"><input type="checkbox" id="chkIdxPreview" checked /> Live Preview</label>
+              <button class="btn btn-primary btn-sm" id="btnIdxApply">Apply Indexed Color</button>
             </div>
           </div>
 
@@ -601,26 +751,37 @@
               <div class="grid-2" id="phDrawTools">
                 <button class="chip active" data-dt="none">Pointer</button>
                 <button class="chip" data-dt="brush">Brush</button>
+                <button class="chip" data-dt="line">Line</button>
                 <button class="chip" data-dt="arrow">Arrow</button>
                 <button class="chip" data-dt="rect">Rectangle</button>
+                <button class="chip" data-dt="fillrect">Filled Box</button>
+                <button class="chip" data-dt="ellipse">Circle / Oval</button>
                 <button class="chip" data-dt="censor">Pixelate Censor</button>
+                <button class="chip" data-dt="eyedrop">Eyedropper</button>
                 <button class="chip" data-dt="text">Text Caption</button>
               </div>
             </div>
             <div class="sec">
               <div class="sec-lbl">Color</div>
-              <div class="swatches" id="phColors">
-                <button class="swatch active" data-c="#ef4444" style="background:#ef4444"></button>
-                <button class="swatch" data-c="#f59e0b" style="background:#f59e0b"></button>
-                <button class="swatch" data-c="#22c55e" style="background:#22c55e"></button>
-                <button class="swatch" data-c="#5865f2" style="background:#5865f2"></button>
-                <button class="swatch" data-c="#ffffff" style="background:#ffffff"></button>
-                <button class="swatch" data-c="#000000" style="background:#000000;border-color:#4e5058"></button>
+              <div class="row">
+                <input type="color" class="color-pick" id="phColorPicker" value="#ef4444" title="Pick any color" />
+                <div class="swatches" id="phColors">
+                  <button class="swatch active" data-c="#ef4444" style="background:#ef4444"></button>
+                  <button class="swatch" data-c="#f59e0b" style="background:#f59e0b"></button>
+                  <button class="swatch" data-c="#22c55e" style="background:#22c55e"></button>
+                  <button class="swatch" data-c="#5865f2" style="background:#5865f2"></button>
+                  <button class="swatch" data-c="#ffffff" style="background:#ffffff"></button>
+                  <button class="swatch" data-c="#000000" style="background:#000000;border-color:#4e5058"></button>
+                </div>
               </div>
             </div>
             <div class="slider-row">
               <div class="slider-top"><span>Stroke / Size</span><strong id="vDrawSize">8 px</strong></div>
               <input type="range" id="sDrawSize" min="2" max="48" value="8" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-top"><span>Opacity</span><strong id="vDrawAlpha">100%</strong></div>
+              <input type="range" id="sDrawAlpha" min="10" max="100" value="100" />
             </div>
             <div class="sec" id="phTextRow" style="display:none">
               <input class="input" id="phCaptionTxt" placeholder="Type text, then click image..." />
@@ -708,8 +869,24 @@
               </div>
             </div>
 
+            <div class="sec" id="colCellPanel" style="display:none">
+              <div class="sec-lbl">
+                <span id="colCellTitle">Selected Cell #1</span>
+                <button class="btn btn-sm" id="btnColCenterCell" style="padding:2px 7px;font-size:11px">Center</button>
+              </div>
+              <div class="slider-row">
+                <div class="slider-top"><span>Zoom</span><strong id="colCellZoomVal">1.00x</strong></div>
+                <input type="range" id="colCellZoom" min="1" max="3" step="0.05" value="1" />
+              </div>
+              <div class="grid-3">
+                <button class="btn btn-sm" id="btnColCellFit">Fit: Fill</button>
+                <button class="btn btn-sm" id="btnColCellRot">Rotate</button>
+                <button class="btn btn-sm" id="btnColCellFlip">Flip H</button>
+              </div>
+            </div>
+
             <div class="info-card">
-              <div>Tip: Click two photos in the bottom strip to <b>swap</b> their positions.</div>
+              <div><b>Drag</b> any photo on the collage to reposition it, <b>scroll</b> to zoom, or click two thumbnails below to <b>swap</b>.</div>
             </div>
           </div>
 

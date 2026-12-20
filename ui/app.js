@@ -18,7 +18,6 @@
   const fileNameOf = (p) => (p || "").split(/[\\/]/).pop() || "file";
   const fileStemOf = (p) => fileNameOf(p).replace(/\.[^.]+$/, "");
   const isImagePath = (p) => /\.(png|jpe?g|webp|bmp|gif|ico|jfif)$/i.test(p);
-  const isAudioPath = (p) => /\.(mp3|wav|flac|ogg|m4a|aac|opus|wma)$/i.test(p);
 
   function toast(msg) {
     const rack = $("toastRack");
@@ -110,10 +109,32 @@
     setJob(true, d.pct || 0, d.label || "Processing...");
   });
 
-  // ==================== REUSABLE DUAL-HANDLE TIMELINE ====================
+  // ==================== 60 FPS SMOOTH DUAL-HANDLE TIMELINE ====================
   function bindTimeline(opts) {
-    const { track, range, playhead, handleIn, handleOut, media, onChange } = opts;
+    const { track, ruler, range, playhead, handleIn, handleOut, media, loopChk, onChange } = opts;
     const state = { duration: 0, start: 0, end: 0 };
+    let rafId = null;
+
+    function renderRuler() {
+      if (!ruler) return;
+      const d = state.duration || 0;
+      if (d <= 0) { ruler.innerHTML = ""; return; }
+      const steps = 6;
+      let html = "";
+      for (let i = 0; i <= steps; i++) {
+        const pct = (i / steps) * 100;
+        const align = i === 0 ? "translateX(0)" : i === steps ? "translateX(-100%)" : "translateX(-50%)";
+        html += `<span class="tl-tick" style="left:${pct}%;transform:${align}">${fmtTime((i / steps) * d)}</span>`;
+      }
+      ruler.innerHTML = html;
+    }
+
+    function renderPlayheadOnly() {
+      const d = state.duration || 1;
+      const cur = (media.currentTime || 0) / d * 100;
+      playhead.style.left = Math.min(100, Math.max(0, cur)) + "%";
+      if (onChange) onChange(state, true);
+    }
 
     function render() {
       const d = state.duration || 1;
@@ -125,8 +146,38 @@
       handleOut.style.left = p2 + "%";
       const cur = (media.currentTime || 0) / d * 100;
       playhead.style.left = Math.min(100, Math.max(0, cur)) + "%";
-      if (onChange) onChange(state);
+      if (onChange) onChange(state, false);
     }
+
+    function startRaf() {
+      if (rafId !== null) return;
+      const tick = () => {
+        if (media.paused || media.ended) {
+          rafId = null;
+          renderPlayheadOnly();
+          return;
+        }
+        if (state.end > 0 && media.currentTime >= state.end) {
+          const shouldLoop = !loopChk || loopChk.checked;
+          if (shouldLoop) {
+            media.currentTime = state.start;
+          } else {
+            media.pause();
+            media.currentTime = state.end;
+            rafId = null;
+            renderPlayheadOnly();
+            return;
+          }
+        }
+        renderPlayheadOnly();
+        rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+    }
+
+    media.addEventListener("play", startRaf);
+    media.addEventListener("seeked", renderPlayheadOnly);
+    media.addEventListener("pause", () => { if (rafId) { cancelAnimationFrame(rafId); rafId = null; } renderPlayheadOnly(); });
 
     function fracFromEvent(e) {
       const r = track.getBoundingClientRect();
@@ -140,12 +191,11 @@
       if (e.target === handleIn || e.target === handleOut) return;
       dragging = "scrub";
       track.setPointerCapture(e.pointerId);
-      const t = fracFromEvent(e) * state.duration;
-      media.currentTime = t;
+      media.currentTime = fracFromEvent(e) * state.duration;
       render();
     });
 
-    const onMove = (e) => {
+    window.addEventListener("pointermove", (e) => {
       if (!dragging || !state.duration) return;
       const t = fracFromEvent(e) * state.duration;
       if (dragging === "in") {
@@ -158,17 +208,8 @@
         media.currentTime = t;
       }
       render();
-    };
-    const onUp = () => { dragging = null; };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-
-    media.addEventListener("timeupdate", () => {
-      if (state.end > 0 && !media.paused && media.currentTime >= state.end) {
-        media.currentTime = state.start;
-      }
-      render();
     });
+    window.addEventListener("pointerup", () => { dragging = null; });
 
     return {
       state,
@@ -176,11 +217,12 @@
         state.duration = dur || 0;
         state.start = 0;
         state.end = dur || 0;
+        renderRuler();
         render();
       },
       setRange(s, e) {
         state.start = Math.max(0, Math.min(s, state.duration));
-        state.end = Math.max(state.start + 0.1, Math.min(e, state.duration));
+        state.end = Math.max(state.start + 0.05, Math.min(e, state.duration));
         render();
       },
       render,
@@ -189,7 +231,6 @@
 
   // ==================== REUSABLE VISUAL CROP BOX ====================
   function bindCropBox(overlay, box, onUpdate) {
-    // Normalized [0..1] box coordinates
     const rect = { x: 0.1, y: 0.1, w: 0.8, h: 0.8, aspect: 0 };
 
     function render() {
@@ -272,11 +313,15 @@
   let trimPath = "", trimInfo = null, trimRot = 0, trimFlipH = false, trimFlipV = false;
   const trimVid = $("trimVideo");
   const trimTl = bindTimeline({
-    track: $("trimTrack"), range: $("trimRange"), playhead: $("trimPlayhead"),
-    handleIn: $("trimHandleIn"), handleOut: $("trimHandleOut"), media: trimVid,
-    onChange(s) {
+    track: $("trimTrack"), ruler: $("trimRuler"), range: $("trimRange"), playhead: $("trimPlayhead"),
+    handleIn: $("trimHandleIn"), handleOut: $("trimHandleOut"), media: trimVid, loopChk: $("chkTrimLoop"),
+    onChange(s, playheadOnly) {
       $("trimTimeCur").textContent = fmtTime(trimVid.currentTime);
-      $("trimTimeSel").textContent = `${fmtTime(s.start)} – ${fmtTime(s.end)} (${(s.end - s.start).toFixed(1)}s)`;
+      if (!playheadOnly) {
+        if (document.activeElement !== $("trimInNum")) $("trimInNum").value = s.start.toFixed(2);
+        if (document.activeElement !== $("trimOutNum")) $("trimOutNum").value = s.end.toFixed(2);
+        $("trimTimeSel").textContent = `${(s.end - s.start).toFixed(1)}s`;
+      }
     },
   });
   const trimCrop = bindCropBox($("trimCropOverlay"), $("trimCropBox"), (r) => {
@@ -306,7 +351,7 @@
   }
   trimVid.addEventListener("loadedmetadata", () => {
     trimTl.setDuration(trimVid.duration || (trimInfo?.duration || 0));
-    if (!trimInfo) trimInfo = { width: trimVid.videoWidth, height: trimVid.videoHeight, duration: trimVid.duration, size: 0 };
+    if (!trimInfo) trimInfo = { width: trimVid.videoWidth, height: trimVid.videoHeight, duration: trimVid.duration, size: 0, fps: 30 };
     trimCrop.render();
   });
 
@@ -324,15 +369,24 @@
   };
   $("btnTrimOpen").onclick = pickTrim;
   $("trimEmpty").onclick = pickTrim;
-  $("btnTrimPlay").onclick = () => { if (trimVid.paused) { trimVid.play(); $("btnTrimPlay").textContent = "Pause"; } else { trimVid.pause(); $("btnTrimPlay").textContent = "Play"; } };
+  $("btnTrimPlay").onclick = () => {
+    if (trimVid.paused) {
+      if (trimVid.currentTime < trimTl.state.start || trimVid.currentTime >= trimTl.state.end) trimVid.currentTime = trimTl.state.start;
+      trimVid.play();
+    } else trimVid.pause();
+  };
   trimVid.addEventListener("pause", () => $("btnTrimPlay").textContent = "Play");
   trimVid.addEventListener("play", () => $("btnTrimPlay").textContent = "Pause");
+  $("btnTrimPrevF").onclick = () => { trimVid.pause(); const step = 1 / (trimInfo?.fps || 30); trimVid.currentTime = Math.max(0, trimVid.currentTime - step); };
+  $("btnTrimNextF").onclick = () => { trimVid.pause(); const step = 1 / (trimInfo?.fps || 30); trimVid.currentTime = Math.min(trimVid.duration || 0, trimVid.currentTime + step); };
   $("btnTrimSetIn").onclick = () => trimTl.setRange(trimVid.currentTime, trimTl.state.end);
   $("btnTrimSetOut").onclick = () => trimTl.setRange(trimTl.state.start, trimVid.currentTime);
   $("btnTrimResetRange").onclick = () => trimTl.setRange(0, trimTl.state.duration);
+  $("trimInNum").onchange = () => trimTl.setRange(parseFloat($("trimInNum").value) || 0, trimTl.state.end);
+  $("trimOutNum").onchange = () => trimTl.setRange(trimTl.state.start, parseFloat($("trimOutNum").value) || trimTl.state.duration);
+
   $("chkTrimCrop").onchange = () => {
-    const on = $("chkTrimCrop").checked;
-    $("trimCropOverlay").classList.toggle("show", on);
+    $("trimCropOverlay").classList.toggle("show", $("chkTrimCrop").checked);
     trimCrop.render();
   };
   $("trimAspectGrid").addEventListener("click", (e) => {
@@ -392,14 +446,21 @@
     finally { setJob(false); $("btnTrimExport").disabled = false; }
   };
 
-  // ==================== 2. GIF MAKER ====================
-  let gifMode = "video", gifVidPath = "", gifWidth = 480, gifImgs = [];
+  // ==================== 2. GIF MAKER (EZGIF STYLE) ====================
+  let gifMode = "video", gifVidPath = "", gifVidInfo = null, gifWidth = 480, gifImgs = [];
   const gifVid = $("gifVideo");
   const gifTl = bindTimeline({
-    track: $("gifTrack"), range: $("gifRange"), playhead: $("gifPlayhead"),
+    track: $("gifTrack"), ruler: $("gifRuler"), range: $("gifRange"), playhead: $("gifPlayhead"),
     handleIn: $("gifHandleIn"), handleOut: $("gifHandleOut"), media: gifVid,
-    onChange(s) { $("gifTimeSel").textContent = `${fmtTime(s.start)} – ${fmtTime(s.end)} (${(s.end - s.start).toFixed(1)}s)`; },
+    onChange(s, playheadOnly) {
+      if (!playheadOnly) {
+        if (document.activeElement !== $("gifInNum")) $("gifInNum").value = s.start.toFixed(2);
+        if (document.activeElement !== $("gifOutNum")) $("gifOutNum").value = s.end.toFixed(2);
+        $("gifTimeSel").textContent = `${(s.end - s.start).toFixed(1)}s`;
+      }
+    },
   });
+  const gifCrop = bindCropBox($("gifCropOverlay"), $("gifCropBox"));
 
   function setGifMode(m) {
     gifMode = m;
@@ -410,6 +471,7 @@
     $("gifTimeline").classList.toggle("show", m === "video" && !!gifVidPath);
     $("gifStageWrap").classList.toggle("show", m === "video" && !!gifVidPath);
     $("gifResultStage").classList.remove("show");
+    $("btnGifBackVid").style.display = "none";
     $("gifEmpty").style.display = (m === "video" ? !gifVidPath : !gifImgs.length) ? "flex" : "none";
     $("gifEmptyTitle").textContent = m === "video" ? "Drop a video to turn into a crisp GIF" : "Drop 2+ images to create an animated GIF";
     $("btnGifExport").disabled = m === "video" ? !gifVidPath : gifImgs.length < 2;
@@ -417,16 +479,19 @@
   $("gifModeSeg").addEventListener("click", (e) => { const b = e.target.closest("[data-gm]"); if (b) setGifMode(b.dataset.gm); });
 
   let gifPendingRange = null;
-  function loadGifVideo(path, s = null, e = null) {
+  async function loadGifVideo(path, s = null, e = null) {
     gifVidPath = path;
     gifPendingRange = (s !== null && e !== null) ? [s, e] : null;
     setGifMode("video");
     gifVid.src = convertFileSrc(path);
     gifVid.load();
+    try { gifVidInfo = await invoke("probe_media", { path }); } catch { gifVidInfo = null; }
   }
   gifVid.addEventListener("loadedmetadata", () => {
     gifTl.setDuration(gifVid.duration || 0);
+    if (!gifVidInfo) gifVidInfo = { width: gifVid.videoWidth, height: gifVid.videoHeight };
     if (gifPendingRange) { gifTl.setRange(gifPendingRange[0], gifPendingRange[1]); gifPendingRange = null; }
+    gifCrop.render();
   });
 
   function renderGifImgStrip() {
@@ -459,8 +524,30 @@
   $("gifEmpty").onclick = pickGif;
   $("btnGifAddImgs").onclick = pickGif;
   $("btnGifPlay").onclick = () => { if (gifVid.paused) { gifVid.play(); $("btnGifPlay").textContent = "Pause"; } else { gifVid.pause(); $("btnGifPlay").textContent = "Play"; } };
+  gifVid.addEventListener("pause", () => $("btnGifPlay").textContent = "Play");
+  gifVid.addEventListener("play", () => $("btnGifPlay").textContent = "Pause");
   $("btnGifSetIn").onclick = () => gifTl.setRange(gifVid.currentTime, gifTl.state.end);
   $("btnGifSetOut").onclick = () => gifTl.setRange(gifTl.state.start, gifVid.currentTime);
+  $("gifInNum").onchange = () => gifTl.setRange(parseFloat($("gifInNum").value) || 0, gifTl.state.end);
+  $("gifOutNum").onchange = () => gifTl.setRange(gifTl.state.start, parseFloat($("gifOutNum").value) || gifTl.state.duration);
+  $("btnGifBackVid").onclick = () => {
+    $("gifResultStage").classList.remove("show");
+    $("gifStageWrap").classList.add("show");
+    $("btnGifBackVid").style.display = "none";
+  };
+  $("chkGifCrop").onchange = () => {
+    $("gifCropOverlay").classList.toggle("show", $("chkGifCrop").checked);
+    gifCrop.render();
+  };
+  $("gifAspectGrid").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-ar]");
+    if (!b) return;
+    document.querySelectorAll("#gifAspectGrid .chip").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    $("chkGifCrop").checked = true;
+    $("gifCropOverlay").classList.add("show");
+    gifCrop.applyAspect(parseFloat(b.dataset.ar) || 0);
+  });
   $("gifFps").oninput = () => $("gifFpsVal").textContent = $("gifFps").value + " fps";
   $("gifSpeed").oninput = () => $("gifSpeedVal").textContent = parseFloat($("gifSpeed").value).toFixed(2).replace(/\.00$/, ".0") + "x";
   $("gifDelay").oninput = () => $("gifDelayVal").textContent = $("gifDelay").value + " ms";
@@ -479,6 +566,7 @@
     try {
       let res;
       if (gifMode === "video") {
+        const useCrop = $("chkGifCrop").checked && gifVidInfo && gifVidInfo.width > 0;
         res = await invoke("run_video_to_gif", {
           req: {
             input_path: gifVidPath,
@@ -491,8 +579,15 @@
             boomerang: $("chkGifBoomerang").checked,
             top_text: $("gifTopText").value,
             bottom_text: $("gifBottomText").value,
-            crop_x: null, crop_y: null, crop_w: null, crop_h: null,
+            crop_x: useCrop ? Math.round(gifCrop.rect.x * gifVidInfo.width) : null,
+            crop_y: useCrop ? Math.round(gifCrop.rect.y * gifVidInfo.height) : null,
+            crop_w: useCrop ? Math.round(gifCrop.rect.w * gifVidInfo.width) : null,
+            crop_h: useCrop ? Math.round(gifCrop.rect.h * gifVidInfo.height) : null,
             max_mb: parseFloat($("gifMaxMb").value) || 0,
+            max_colors: parseInt($("gifColors").value, 10) || 256,
+            dither: $("gifDither").value,
+            stats_mode: $("gifStatsMode").value,
+            loop_count: parseInt($("gifLoopCount").value, 10) || 0,
           },
         });
       } else {
@@ -509,6 +604,7 @@
       $("gifEmpty").style.display = "none";
       $("gifResultImg").src = convertFileSrc(res.output_path) + "?t=" + Date.now();
       $("gifResultStage").classList.add("show");
+      if (gifMode === "video") $("btnGifBackVid").style.display = "inline-flex";
       toast("GIF ready!");
     } catch (e) { toast("GIF error: " + e); }
     finally { setJob(false); $("btnGifExport").disabled = false; }
@@ -520,9 +616,11 @@
   const dcTl = bindTimeline({
     track: $("dcTrack"), range: $("dcRange"), playhead: $("dcPlayhead"),
     handleIn: $("dcHandleIn"), handleOut: $("dcHandleOut"), media: dcVid,
-    onChange(s) {
-      $("dcTimeSel").textContent = `${fmtTime(s.start)} – ${fmtTime(s.end)} (${(s.end - s.start).toFixed(1)}s)`;
-      updateDcEstimate();
+    onChange(s, playheadOnly) {
+      if (!playheadOnly) {
+        $("dcTimeSel").textContent = `${fmtTime(s.start)} – ${fmtTime(s.end)} (${(s.end - s.start).toFixed(1)}s)`;
+        updateDcEstimate();
+      }
     },
   });
 
@@ -604,14 +702,18 @@
     finally { setJob(false); $("btnDcExport").disabled = false; }
   };
 
-  // ==================== 4. AUDIO STUDIO ====================
+  // ==================== 4. AUDIO STUDIO (AUDACITY INSPIRED) ====================
   let audPath = "", audPeaks = [];
   const audEl = $("audPlayer");
   const audTl = bindTimeline({
-    track: $("audTrack"), range: $("audRange"), playhead: $("audPlayhead"),
-    handleIn: $("audHandleIn"), handleOut: $("audHandleOut"), media: audEl,
-    onChange(s) {
-      $("audTimeLbl").textContent = `${fmtTime(s.start)} – ${fmtTime(s.end)} (${(s.end - s.start).toFixed(1)}s)`;
+    track: $("audTrack"), ruler: $("audRuler"), range: $("audRange"), playhead: $("audPlayhead"),
+    handleIn: $("audHandleIn"), handleOut: $("audHandleOut"), media: audEl, loopChk: $("chkAudLoop"),
+    onChange(s, playheadOnly) {
+      if (!playheadOnly) {
+        if (document.activeElement !== $("audInNum")) $("audInNum").value = s.start.toFixed(2);
+        if (document.activeElement !== $("audOutNum")) $("audOutNum").value = s.end.toFixed(2);
+        $("audTimeLbl").textContent = `${fmtTime(s.start)} – ${fmtTime(s.end)} (${(s.end - s.start).toFixed(1)}s)`;
+      }
       drawWaveform();
     },
   });
@@ -625,23 +727,35 @@
     const dur = audTl.state.duration || 1;
     const x1 = (audTl.state.start / dur) * w;
     const x2 = (audTl.state.end / dur) * w;
-    ctx.fillStyle = "rgba(88, 101, 242, 0.16)";
+    ctx.fillStyle = "rgba(88, 101, 242, 0.18)";
     ctx.fillRect(x1, 0, Math.max(0, x2 - x1), h);
 
-    const bars = audPeaks.length || 140;
+    // Center zero line
+    ctx.fillStyle = "rgba(255,255,255,0.08)";
+    ctx.fillRect(0, h / 2, w, 1);
+
+    const bars = audPeaks.length || 180;
     const bw = w / bars;
     for (let i = 0; i < bars; i++) {
-      const amp = audPeaks.length ? audPeaks[i] : (0.2 + 0.55 * Math.abs(Math.sin(i * 0.27) * Math.cos(i * 0.11)));
-      const bh = Math.max(4, amp * (h * 0.84));
+      const amp = audPeaks.length ? audPeaks[i] : (0.18 + 0.52 * Math.abs(Math.sin(i * 0.27) * Math.cos(i * 0.11)));
+      const bh = Math.max(4, amp * (h * 0.86));
       const x = i * bw;
       const inside = x >= x1 && x <= x2;
       ctx.fillStyle = inside ? "#5865f2" : "#4e5058";
-      ctx.fillRect(x + 1, (h - bh) / 2, Math.max(1.5, bw - 2), bh);
+      ctx.fillRect(x + 0.8, (h - bh) / 2, Math.max(1.4, bw - 1.6), bh);
     }
     const px = ((audEl.currentTime || 0) / dur) * w;
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(px, 0, 2, h);
   }
+
+  $("audWaveBox").addEventListener("pointerdown", (e) => {
+    if (!audTl.state.duration) return;
+    const r = $("audWaveBox").getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+    audEl.currentTime = frac * audTl.state.duration;
+    drawWaveform();
+  });
 
   async function loadAudioFile(path) {
     audPath = path;
@@ -659,14 +773,13 @@
       $("audMeta").textContent = `${fmtSize(info.size)} · ${info.audio_codec || "audio"}`;
       if (info.duration > 0) audTl.setDuration(info.duration);
     } catch {}
-    // Decode waveform peaks asynchronously
     try {
       const resp = await fetch(src);
       const ab = await resp.arrayBuffer();
       const ac = new (window.AudioContext || window.webkitAudioContext)();
       const decoded = await ac.decodeAudioData(ab);
       const ch = decoded.getChannelData(0);
-      const bars = 180;
+      const bars = 220;
       const step = Math.max(1, Math.floor(ch.length / bars));
       const peaks = [];
       for (let i = 0; i < bars; i++) {
@@ -690,15 +803,31 @@
   };
   $("btnAudOpen").onclick = pickAud;
   $("audEmpty").onclick = pickAud;
-  $("btnAudPlay").onclick = () => { if (audEl.paused) { audEl.play(); $("btnAudPlay").textContent = "Pause"; } else { audEl.pause(); $("btnAudPlay").textContent = "Play"; } };
+  $("btnAudPlay").onclick = () => {
+    if (audEl.paused) {
+      if (audEl.currentTime < audTl.state.start || audEl.currentTime >= audTl.state.end) audEl.currentTime = audTl.state.start;
+      audEl.play();
+    } else audEl.pause();
+  };
   audEl.addEventListener("pause", () => $("btnAudPlay").textContent = "Play");
   audEl.addEventListener("play", () => $("btnAudPlay").textContent = "Pause");
   $("btnAudSetIn").onclick = () => audTl.setRange(audEl.currentTime, audTl.state.end);
   $("btnAudSetOut").onclick = () => audTl.setRange(audTl.state.start, audEl.currentTime);
+  $("btnAudFull").onclick = () => audTl.setRange(0, audTl.state.duration);
+  $("audInNum").onchange = () => audTl.setRange(parseFloat($("audInNum").value) || 0, audTl.state.end);
+  $("audOutNum").onchange = () => audTl.setRange(audTl.state.start, parseFloat($("audOutNum").value) || audTl.state.duration);
+
   $("audVol").oninput = () => $("audVolVal").textContent = ($("audVol").value > 0 ? "+" : "") + $("audVol").value + " dB";
-  $("audFadeIn").oninput = () => $("audFadeInVal").textContent = parseFloat($("audFadeIn").value).toFixed(1) + " s";
-  $("audFadeOut").oninput = () => $("audFadeOutVal").textContent = parseFloat($("audFadeOut").value).toFixed(1) + " s";
-  $("audSpeed").oninput = () => $("audSpeedVal").textContent = parseFloat($("audSpeed").value).toFixed(1) + "x";
+  $("audBass").oninput = () => $("audBassVal").textContent = ($("audBass").value > 0 ? "+" : "") + $("audBass").value + " dB";
+  $("audTreble").oninput = () => $("audTrebleVal").textContent = ($("audTreble").value > 0 ? "+" : "") + $("audTreble").value + " dB";
+  $("audPitch").oninput = () => $("audPitchVal").textContent = ($("audPitch").value > 0 ? "+" : "") + $("audPitch").value + " st";
+  $("audFadeIn").oninput = () => $("audFadeInVal").textContent = parseFloat($("audFadeIn").value).toFixed(1) + "s";
+  $("audFadeOut").oninput = () => $("audFadeOutVal").textContent = parseFloat($("audFadeOut").value).toFixed(1) + "s";
+  $("audSpeed").oninput = () => {
+    const v = parseFloat($("audSpeed").value);
+    $("audSpeedVal").textContent = v.toFixed(1) + "x";
+    audEl.playbackRate = v;
+  };
 
   $("btnAudExport").onclick = async () => {
     if (!audPath) return;
@@ -716,6 +845,15 @@
           fade_in: parseFloat($("audFadeIn").value) || 0,
           fade_out: parseFloat($("audFadeOut").value) || 0,
           speed: parseFloat($("audSpeed").value) || 1.0,
+          normalize: $("chkAudNorm").checked,
+          denoise: $("chkAudDenoise").checked,
+          trim_silence: $("chkAudTrimSil").checked,
+          reverse: $("chkAudReverse").checked,
+          bass_db: parseFloat($("audBass").value) || 0,
+          treble_db: parseFloat($("audTreble").value) || 0,
+          pitch_semitones: parseFloat($("audPitch").value) || 0,
+          channels: parseInt($("audChannels").value, 10) || 0,
+          sample_rate: parseInt($("audSampleRate").value, 10) || 0,
         },
       });
       showResult(res);
@@ -724,14 +862,190 @@
     finally { setJob(false); $("btnAudExport").disabled = false; }
   };
 
-  // ==================== 5. PHOTO EDITOR ====================
+  // ==================== 5. PHOTO EDITOR (PHOTOPEA / PHOTOSHOP + INDEXED COLOR) ====================
   const phCanvas = $("phCanvas");
-  const phCtx = phCanvas.getContext("2d");
+  const phCtx = phCanvas.getContext("2d", { willReadFrequently: true });
   let phBaseCanvas = null, phName = "Photo", phHistory = [], phRedo = [];
+  let phActiveTab = "adjust", phCompareOrig = false;
   let phFx = { gray: false, sepia: false, invert: false };
   let phDrawTool = "none", phDrawColor = "#ef4444", phDrawing = false, phStart = null, phSnap = null;
 
   const phCrop = bindCropBox($("phCropOverlay"), $("phCropBox"));
+
+  // ---- Photoshop-style Indexed Color Quantizer (Median-Cut + Forced + Floyd-Steinberg / Bayer 4x4) ----
+  const BAYER_4X4 = [
+    [0, 8, 2, 10],
+    [12, 4, 14, 6],
+    [3, 11, 1, 9],
+    [15, 7, 13, 5],
+  ];
+
+  function buildMedianCutPalette(data, maxColors, keepTrans) {
+    const samples = [];
+    const totalPx = data.length / 4;
+    const stride = Math.max(1, Math.floor(totalPx / 12000));
+    for (let i = 0; i < totalPx; i += stride) {
+      const idx = i * 4;
+      if (keepTrans && data[idx + 3] < 128) continue;
+      samples.push([data[idx], data[idx + 1], data[idx + 2]]);
+    }
+    if (!samples.length) return [[0, 0, 0], [255, 255, 255]];
+
+    let boxes = [samples];
+    while (boxes.length < maxColors) {
+      let bestIdx = -1, bestRange = -1, bestCh = 0;
+      for (let i = 0; i < boxes.length; i++) {
+        const b = boxes[i];
+        if (b.length < 2) continue;
+        let rMin = 255, rMax = 0, gMin = 255, gMax = 0, bMin = 255, bMax = 0;
+        for (let j = 0; j < b.length; j++) {
+          const p = b[j];
+          if (p[0] < rMin) rMin = p[0]; if (p[0] > rMax) rMax = p[0];
+          if (p[1] < gMin) gMin = p[1]; if (p[1] > gMax) gMax = p[1];
+          if (p[2] < bMin) bMin = p[2]; if (p[2] > bMax) bMax = p[2];
+        }
+        const rr = rMax - rMin, gr = gMax - gMin, br = bMax - bMin;
+        const m = Math.max(rr, gr, br);
+        if (m > bestRange) {
+          bestRange = m; bestIdx = i;
+          bestCh = m === rr ? 0 : m === gr ? 1 : 2;
+        }
+      }
+      if (bestIdx === -1 || bestRange === 0) break;
+      const box = boxes.splice(bestIdx, 1)[0];
+      box.sort((a, b) => a[bestCh] - b[bestCh]);
+      const mid = Math.floor(box.length / 2);
+      boxes.push(box.slice(0, mid), box.slice(mid));
+    }
+
+    return boxes.map((b) => {
+      let r = 0, g = 0, bl = 0;
+      for (let j = 0; j < b.length; j++) { r += b[j][0]; g += b[j][1]; bl += b[j][2]; }
+      const n = b.length || 1;
+      return [Math.round(r / n), Math.round(g / n), Math.round(bl / n)];
+    });
+  }
+
+  function buildIndexedPalette(data, mode, count, forced, keepTrans) {
+    let pal = [];
+    if (mode === "bw") {
+      pal = [[0, 0, 0], [255, 255, 255]];
+    } else if (mode === "gameboy") {
+      pal = [[15, 56, 15], [48, 98, 48], [139, 172, 15], [155, 188, 15]];
+    } else if (mode === "grayscale") {
+      const n = Math.max(2, Math.min(256, count));
+      for (let i = 0; i < n; i++) {
+        const v = Math.round((i / (n - 1)) * 255);
+        pal.push([v, v, v]);
+      }
+    } else if (mode === "websafe") {
+      for (let r = 0; r <= 255; r += 51)
+        for (let g = 0; g <= 255; g += 51)
+          for (let b = 0; b <= 255; b += 51)
+            pal.push([r, g, b]);
+    } else {
+      pal = buildMedianCutPalette(data, Math.max(2, Math.min(256, count)), keepTrans);
+    }
+
+    const forcedCols = forced === "bw"
+      ? [[0, 0, 0], [255, 255, 255]]
+      : forced === "primaries"
+        ? [[0, 0, 0], [255, 255, 255], [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255], [255, 0, 255]]
+        : [];
+    for (const fc of forcedCols) {
+      if (!pal.some((c) => c[0] === fc[0] && c[1] === fc[1] && c[2] === fc[2])) {
+        if (pal.length >= count && mode !== "websafe") pal.pop();
+        pal.push(fc);
+      }
+    }
+    return pal;
+  }
+
+  function nearestColor(r, g, b, pal) {
+    let best = pal[0], bestD = 1e12;
+    for (let i = 0; i < pal.length; i++) {
+      const p = pal[i];
+      const dr = r - p[0], dg = g - p[1], db = b - p[2];
+      const d = dr * dr * 0.30 + dg * dg * 0.59 + db * db * 0.11;
+      if (d < bestD) { bestD = d; best = p; if (d === 0) break; }
+    }
+    return best;
+  }
+
+  function applyIndexedColorToCtx(ctx, w, h) {
+    const mode = $("idxPalette").value;
+    const count = Math.max(2, Math.min(256, parseInt($("idxColorsNum").value, 10) || 16));
+    const forced = $("idxForced").value;
+    const dither = $("idxDither").value;
+    const amt = (parseInt($("idxAmount").value, 10) || 0) / 100;
+    const keepTrans = $("chkIdxTrans").checked;
+
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+    const pal = buildIndexedPalette(d, mode, count, forced, keepTrans);
+
+    if (dither === "diffusion" && amt > 0) {
+      const buf = new Float32Array(d.length);
+      for (let i = 0; i < d.length; i++) buf[i] = d[i];
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          if (keepTrans && d[i + 3] < 128) { d[i + 3] = 0; continue; }
+          const r = Math.max(0, Math.min(255, buf[i]));
+          const g = Math.max(0, Math.min(255, buf[i + 1]));
+          const b = Math.max(0, Math.min(255, buf[i + 2]));
+          const [nr, ng, nb] = nearestColor(r, g, b, pal);
+          d[i] = nr; d[i + 1] = ng; d[i + 2] = nb; d[i + 3] = 255;
+          const er = (r - nr) * amt, eg = (g - ng) * amt, eb = (b - nb) * amt;
+          const spread = (dx, dy, f) => {
+            const nx = x + dx, ny = y + dy;
+            if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+              const ni = (ny * w + nx) * 4;
+              buf[ni] += er * f; buf[ni + 1] += eg * f; buf[ni + 2] += eb * f;
+            }
+          };
+          spread(1, 0, 7 / 16); spread(-1, 1, 3 / 16); spread(0, 1, 5 / 16); spread(1, 1, 1 / 16);
+        }
+      }
+    } else {
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          if (keepTrans && d[i + 3] < 128) { d[i + 3] = 0; continue; }
+          let r = d[i], g = d[i + 1], b = d[i + 2];
+          if (dither === "pattern" && amt > 0) {
+            const delta = ((BAYER_4X4[y & 3][x & 3] / 16) - 0.5) * 64 * amt;
+            r = Math.max(0, Math.min(255, r + delta));
+            g = Math.max(0, Math.min(255, g + delta));
+            b = Math.max(0, Math.min(255, b + delta));
+          }
+          const [nr, ng, nb] = nearestColor(r, g, b, pal);
+          d[i] = nr; d[i + 1] = ng; d[i + 2] = nb; d[i + 3] = 255;
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  function applySharpenToCtx(ctx, w, h, strength) {
+    if (strength <= 0) return;
+    const src = ctx.getImageData(0, 0, w, h);
+    const dst = ctx.createImageData(w, h);
+    const s = src.data, d = dst.data;
+    const a = (strength / 100) * 1.4;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = (y * w + x) * 4;
+        for (let c = 0; c < 3; c++) {
+          const center = s[i + c] * (1 + 4 * a);
+          const nbrs = (s[i - 4 + c] + s[i + 4 + c] + s[i - w * 4 + c] + s[i + w * 4 + c]) * a;
+          d[i + c] = Math.max(0, Math.min(255, center - nbrs));
+        }
+        d[i + 3] = s[i + 3];
+      }
+    }
+    ctx.putImageData(dst, 0, 0);
+  }
 
   function pushPhHistory() {
     if (!phBaseCanvas) return;
@@ -752,15 +1066,25 @@
     if (!phBaseCanvas) return;
     const w = phBaseCanvas.width, h = phBaseCanvas.height;
     phCanvas.width = w; phCanvas.height = h;
+
+    if (phCompareOrig && phHistory.length) {
+      phCtx.clearRect(0, 0, w, h);
+      phCtx.drawImage(phHistory[0], 0, 0, w, h);
+      return;
+    }
+
     const br = $("sBright").value, ct = $("sCont").value, st = $("sSat").value;
-    const warm = parseInt($("sWarm").value, 10);
+    const hue = parseInt($("sHue").value, 10) || 0;
+    const warm = parseInt($("sWarm").value, 10) || 0;
+    const sharp = parseInt($("sSharp").value, 10) || 0;
     const bl = $("sBlur").value;
-    const vig = parseInt($("sVig").value, 10);
+    const vig = parseInt($("sVig").value, 10) || 0;
 
     const f = [
       `brightness(${br}%)`,
       `contrast(${ct}%)`,
       `saturate(${st}%)`,
+      hue !== 0 ? `hue-rotate(${hue}deg)` : "",
       bl > 0 ? `blur(${bl}px)` : "",
       phFx.gray ? "grayscale(100%)" : "",
       phFx.sepia ? "sepia(100%)" : "",
@@ -786,6 +1110,11 @@
     }
     phCtx.restore();
 
+    if (sharp > 0) applySharpenToCtx(phCtx, w, h, sharp);
+    if (phActiveTab === "indexed" && $("chkIdxPreview").checked) {
+      applyIndexedColorToCtx(phCtx, w, h);
+    }
+
     $("phMeta").style.display = "inline-block";
     $("phMeta").textContent = `${w} × ${h} px`;
     $("phResW").value = w;
@@ -806,6 +1135,7 @@
     $("btnPhCopy").disabled = false;
     $("btnPhSave").disabled = false;
     $("btnPhReset").disabled = false;
+    $("btnPhCompare").disabled = false;
     renderPhoto();
   }
 
@@ -821,7 +1151,9 @@
     $("sBright").value = 100; $("vBright").textContent = "100%";
     $("sCont").value = 100; $("vCont").textContent = "100%";
     $("sSat").value = 100; $("vSat").textContent = "100%";
+    $("sHue").value = 0; $("vHue").textContent = "0°";
     $("sWarm").value = 0; $("vWarm").textContent = "0";
+    $("sSharp").value = 0; $("vSharp").textContent = "0%";
     $("sBlur").value = 0; $("vBlur").textContent = "0 px";
     $("sVig").value = 0; $("vVig").textContent = "0%";
     phFx = { gray: false, sepia: false, invert: false };
@@ -837,6 +1169,9 @@
   };
   $("btnPhOpen").onclick = pickPhoto;
   $("phEmpty").onclick = pickPhoto;
+  $("btnPhCompare").onpointerdown = () => { phCompareOrig = true; renderPhoto(); };
+  window.addEventListener("pointerup", () => { if (phCompareOrig) { phCompareOrig = false; renderPhoto(); } });
+
   $("btnPhReset").onclick = () => {
     if (phHistory.length) {
       const first = phHistory[0];
@@ -869,21 +1204,44 @@
   $("phTabSeg").addEventListener("click", (e) => {
     const b = e.target.closest("[data-pt]");
     if (!b) return;
-    const t = b.dataset.pt;
+    phActiveTab = b.dataset.pt;
     document.querySelectorAll("#phTabSeg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
-    $("phTabAdjust").style.display = t === "adjust" ? "flex" : "none";
-    $("phTabCrop").style.display = t === "crop" ? "flex" : "none";
-    $("phTabDraw").style.display = t === "draw" ? "flex" : "none";
-    $("phCropOverlay").classList.toggle("show", t === "crop" && !!phBaseCanvas);
-    if (t === "crop") phCrop.render();
+    $("phTabAdjust").style.display = phActiveTab === "adjust" ? "flex" : "none";
+    $("phTabIndexed").style.display = phActiveTab === "indexed" ? "flex" : "none";
+    $("phTabCrop").style.display = phActiveTab === "crop" ? "flex" : "none";
+    $("phTabDraw").style.display = phActiveTab === "draw" ? "flex" : "none";
+    $("phCropOverlay").classList.toggle("show", phActiveTab === "crop" && !!phBaseCanvas);
+    if (phActiveTab === "crop") phCrop.render();
+    renderPhoto();
   });
 
-  [["sBright", "vBright", "%"], ["sCont", "vCont", "%"], ["sSat", "vSat", "%"], ["sWarm", "vWarm", ""], ["sBlur", "vBlur", " px"], ["sVig", "vVig", "%"]].forEach(([sid, vid, unit]) => {
+  [["sBright", "vBright", "%"], ["sCont", "vCont", "%"], ["sSat", "vSat", "%"], ["sHue", "vHue", "°"], ["sWarm", "vWarm", ""], ["sSharp", "vSharp", "%"], ["sBlur", "vBlur", " px"], ["sVig", "vVig", "%"]].forEach(([sid, vid, unit]) => {
     $(sid).oninput = () => { $(vid).textContent = $(sid).value + unit; renderPhoto(); };
   });
   $("btnFxGray").onclick = () => { phFx.gray = !phFx.gray; $("btnFxGray").classList.toggle("active", phFx.gray); renderPhoto(); };
   $("btnFxSepia").onclick = () => { phFx.sepia = !phFx.sepia; $("btnFxSepia").classList.toggle("active", phFx.sepia); renderPhoto(); };
   $("btnFxInvert").onclick = () => { phFx.invert = !phFx.invert; $("btnFxInvert").classList.toggle("active", phFx.invert); renderPhoto(); };
+
+  // Indexed Color UI bindings
+  $("idxColors").oninput = () => { $("idxColorsNum").value = $("idxColors").value; renderPhoto(); };
+  $("idxColorsNum").oninput = () => { $("idxColors").value = Math.max(2, Math.min(256, parseInt($("idxColorsNum").value, 10) || 2)); renderPhoto(); };
+  $("idxAmount").oninput = () => { $("vIdxAmt").textContent = $("idxAmount").value + "%"; renderPhoto(); };
+  ["idxPalette", "idxForced", "idxDither", "chkIdxTrans", "chkIdxPreview"].forEach((id) => { $(id).onchange = renderPhoto; });
+  $("btnIdxApply").onclick = () => {
+    if (!phBaseCanvas) return;
+    // Bake current indexed output into phBaseCanvas so Undo works cleanly
+    const prevPreview = $("chkIdxPreview").checked;
+    $("chkIdxPreview").checked = true;
+    renderPhoto();
+    phBaseCanvas.getContext("2d").clearRect(0, 0, phBaseCanvas.width, phBaseCanvas.height);
+    phBaseCanvas.getContext("2d").drawImage(phCanvas, 0, 0);
+    $("chkIdxPreview").checked = false;
+    resetPhotoSliders(false);
+    pushPhHistory();
+    renderPhoto();
+    $("chkIdxPreview").checked = prevPreview;
+    toast("Applied Indexed Color");
+  };
 
   $("phAspectGrid").addEventListener("click", (e) => {
     const b = e.target.closest("[data-ar]");
@@ -953,7 +1311,7 @@
     toast(`Resized to ${nw}×${nh}`);
   };
 
-  // Photo Draw / Redact / Text
+  // Photo Draw / Shapes / Fixed Arrow / Eyedropper / Redact
   $("phDrawTools").addEventListener("click", (e) => {
     const b = e.target.closest("[data-dt]");
     if (!b) return;
@@ -969,31 +1327,61 @@
     document.querySelectorAll("#phColors .swatch").forEach((x) => x.classList.remove("active"));
     b.classList.add("active");
     phDrawColor = b.dataset.c;
+    $("phColorPicker").value = phDrawColor;
   });
+  $("phColorPicker").oninput = () => {
+    phDrawColor = $("phColorPicker").value;
+    document.querySelectorAll("#phColors .swatch").forEach((x) => x.classList.remove("active"));
+  };
   $("sDrawSize").oninput = () => $("vDrawSize").textContent = $("sDrawSize").value + " px";
+  $("sDrawAlpha").oninput = () => $("vDrawAlpha").textContent = $("sDrawAlpha").value + "%";
 
   function canvasPt(e) {
     const r = phCanvas.getBoundingClientRect();
     return { x: (e.clientX - r.left) * (phCanvas.width / r.width), y: (e.clientY - r.top) * (phCanvas.height / r.height) };
   }
+
+  // FIXED ARROW: shaft stops cleanly at the base of the arrowhead triangle so it NEVER pokes through!
   function drawArrow(ctx, x1, y1, x2, y2, size, color) {
-    const ang = Math.atan2(y2 - y1, x2 - x1);
-    const head = Math.max(14, size * 3);
-    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = size; ctx.lineCap = "round";
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    const dx = x2 - x1, dy = y2 - y1;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 2) return;
+    const ang = Math.atan2(dy, dx);
+    const headLen = Math.min(dist * 0.65, Math.max(16, size * 3.1));
+    const headHalfW = headLen * 0.56;
+    const shaftEndX = x2 - Math.cos(ang) * (headLen * 0.78);
+    const shaftEndY = y2 - Math.sin(ang) * (headLen * 0.78);
+
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = size;
+    ctx.lineCap = "round";
+    if (dist > headLen * 0.85) {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(shaftEndX, shaftEndY);
+      ctx.stroke();
+    }
+    const baseX = x2 - Math.cos(ang) * headLen;
+    const baseY = y2 - Math.sin(ang) * headLen;
+    const perpX = -Math.sin(ang) * headHalfW;
+    const perpY = Math.cos(ang) * headHalfW;
     ctx.beginPath();
     ctx.moveTo(x2, y2);
-    ctx.lineTo(x2 - head * Math.cos(ang - Math.PI / 6), y2 - head * Math.sin(ang - Math.PI / 6));
-    ctx.lineTo(x2 - head * Math.cos(ang + Math.PI / 6), y2 - head * Math.sin(ang + Math.PI / 6));
-    ctx.closePath(); ctx.fill();
+    ctx.lineTo(baseX + perpX, baseY + perpY);
+    ctx.lineTo(baseX - perpX, baseY - perpY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
   }
+
   function pixelateRect(ctx, x, y, w, h, block) {
     if (w < 2 || h < 2) return;
     const sw = Math.max(2, Math.round(w / block)), sh = Math.max(2, Math.round(h / block));
     const tmp = document.createElement("canvas");
     tmp.width = sw; tmp.height = sh;
-    const tctx = tmp.getContext("2d");
-    tctx.drawImage(ctx.canvas, x, y, w, h, 0, 0, sw, sh);
+    tmp.getContext("2d").drawImage(ctx.canvas, x, y, w, h, 0, 0, sw, sh);
     ctx.save();
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(tmp, 0, 0, sw, sh, x, y, w, h);
@@ -1004,11 +1392,23 @@
     if (!phBaseCanvas || phDrawTool === "none") return;
     const pt = canvasPt(e);
     const sz = parseInt($("sDrawSize").value, 10) || 8;
+    const alpha = (parseInt($("sDrawAlpha").value, 10) || 100) / 100;
     const bctx = phBaseCanvas.getContext("2d");
+
+    if (phDrawTool === "eyedrop") {
+      const px = phCtx.getImageData(Math.floor(pt.x), Math.floor(pt.y), 1, 1).data;
+      const hex = "#" + [px[0], px[1], px[2]].map((n) => n.toString(16).padStart(2, "0")).join("");
+      phDrawColor = hex;
+      $("phColorPicker").value = hex;
+      toast(`Picked color ${hex.toUpperCase()}`);
+      return;
+    }
+
     if (phDrawTool === "text") {
       const txt = $("phCaptionTxt").value.trim() || "Caption";
-      const fs = Math.max(22, sz * 5);
+      const fs = Math.max(22, sz * 4.5);
       bctx.save();
+      bctx.globalAlpha = alpha;
       bctx.font = `800 ${fs}px Impact, "Segoe UI", sans-serif`;
       bctx.textAlign = "center"; bctx.textBaseline = "middle";
       bctx.lineWidth = Math.max(3, fs / 10); bctx.strokeStyle = "#000"; bctx.fillStyle = phDrawColor;
@@ -1017,6 +1417,7 @@
       pushPhHistory(); renderPhoto();
       return;
     }
+
     phDrawing = true;
     phStart = pt;
     phSnap = document.createElement("canvas");
@@ -1024,14 +1425,18 @@
     phSnap.getContext("2d").drawImage(phBaseCanvas, 0, 0);
     phCanvas.setPointerCapture(e.pointerId);
     if (phDrawTool === "brush") {
+      bctx.save();
+      bctx.globalAlpha = alpha;
       bctx.beginPath(); bctx.moveTo(pt.x, pt.y);
       bctx.strokeStyle = phDrawColor; bctx.lineWidth = sz; bctx.lineCap = "round"; bctx.lineJoin = "round";
     }
   });
+
   phCanvas.addEventListener("pointermove", (e) => {
     if (!phDrawing || !phBaseCanvas) return;
     const pt = canvasPt(e);
     const sz = parseInt($("sDrawSize").value, 10) || 8;
+    const alpha = (parseInt($("sDrawAlpha").value, 10) || 100) / 100;
     const bctx = phBaseCanvas.getContext("2d");
     if (phDrawTool === "brush") {
       bctx.lineTo(pt.x, pt.y); bctx.stroke();
@@ -1041,18 +1446,33 @@
       bctx.drawImage(phSnap, 0, 0);
       const x = Math.min(phStart.x, pt.x), y = Math.min(phStart.y, pt.y);
       const w = Math.abs(pt.x - phStart.x), h = Math.abs(pt.y - phStart.y);
-      if (phDrawTool === "rect") {
+      bctx.save();
+      bctx.globalAlpha = alpha;
+      if (phDrawTool === "line") {
+        bctx.strokeStyle = phDrawColor; bctx.lineWidth = sz; bctx.lineCap = "round";
+        bctx.beginPath(); bctx.moveTo(phStart.x, phStart.y); bctx.lineTo(pt.x, pt.y); bctx.stroke();
+      } else if (phDrawTool === "rect") {
         bctx.strokeStyle = phDrawColor; bctx.lineWidth = sz; bctx.strokeRect(x, y, w, h);
+      } else if (phDrawTool === "fillrect") {
+        bctx.fillStyle = phDrawColor; bctx.fillRect(x, y, w, h);
+      } else if (phDrawTool === "ellipse") {
+        bctx.strokeStyle = phDrawColor; bctx.lineWidth = sz;
+        bctx.beginPath(); bctx.ellipse(x + w / 2, y + h / 2, Math.max(1, w / 2), Math.max(1, h / 2), 0, 0, Math.PI * 2); bctx.stroke();
       } else if (phDrawTool === "arrow") {
         drawArrow(bctx, phStart.x, phStart.y, pt.x, pt.y, sz, phDrawColor);
       } else if (phDrawTool === "censor") {
         pixelateRect(bctx, x, y, w, h, Math.max(8, sz * 1.8));
       }
+      bctx.restore();
       renderPhoto();
     }
   });
   window.addEventListener("pointerup", () => {
-    if (phDrawing) { phDrawing = false; pushPhHistory(); }
+    if (phDrawing) {
+      if (phDrawTool === "brush" && phBaseCanvas) phBaseCanvas.getContext("2d").restore();
+      phDrawing = false;
+      pushPhHistory();
+    }
   });
 
   function exportCanvasDataUrl(canvas, fmt) {
@@ -1077,10 +1497,10 @@
     toast("Photo saved!");
   };
 
-  // ==================== 6. COLLAGE MAKER ====================
+  // ==================== 6. COLLAGE MAKER (INTERACTIVE PAN, ZOOM & CENTERING) ====================
   const colCanvas = $("colCanvas");
   const colCtx = colCanvas.getContext("2d");
-  let colImgs = [], colLayout = "2x1", colAspect = 1, colBg = "#1e1f22", colSwapIdx = -1;
+  let colImgs = [], colLayout = "2x1", colAspect = 1, colBg = "#1e1f22", colSwapIdx = -1, colSelIdx = -1;
 
   const LAYOUTS = {
     "2x1": [[0, 0, 0.5, 1], [0.5, 0, 0.5, 1]],
@@ -1105,14 +1525,35 @@
     ctx.closePath();
   }
 
-  function renderCollage() {
+  function updateColCellPanel() {
+    const panel = $("colCellPanel");
+    const item = colImgs[colSelIdx];
+    if (!item) { panel.style.display = "none"; return; }
+    panel.style.display = "flex";
+    $("colCellTitle").textContent = `Selected Cell #${colSelIdx + 1}`;
+    $("colCellZoom").value = item.zoom;
+    $("colCellZoomVal").textContent = item.zoom.toFixed(2) + "x";
+    $("btnColCellFit").textContent = item.fit === "contain" ? "Fit: Full" : "Fit: Fill";
+  }
+
+  function getCollageCellRects(cw, ch, gap) {
+    const cells = LAYOUTS[colLayout] || LAYOUTS["2x2"];
+    return cells.map(([rx, ry, rw, rh]) => ({
+      x: rx * cw + gap / 2,
+      y: ry * ch + gap / 2,
+      w: rw * cw - gap,
+      h: rh * ch - gap,
+    }));
+  }
+
+  function renderCollage(forExport = false) {
     const has = colImgs.length > 0;
     $("colEmpty").style.display = has ? "none" : "flex";
     $("colCanvasStage").classList.toggle("show", has);
     $("colStrip").style.display = has ? "flex" : "none";
     $("btnColCopy").disabled = !has;
     $("btnColSave").disabled = !has;
-    if (!has) return;
+    if (!has) { updateColCellPanel(); return; }
 
     const base = 1600;
     const cw = colAspect >= 1 ? base : Math.round(base * colAspect);
@@ -1126,13 +1567,9 @@
 
     const gap = parseInt($("colGap").value, 10) * 2;
     const rad = parseInt($("colRad").value, 10) * 2;
-    const cells = LAYOUTS[colLayout] || LAYOUTS["2x2"];
+    const rects = getCollageCellRects(cw, ch, gap);
 
-    cells.forEach(([rx, ry, rw, rh], idx) => {
-      const x = rx * cw + gap / 2;
-      const y = ry * ch + gap / 2;
-      const w = rw * cw - gap;
-      const h = rh * ch - gap;
+    rects.forEach(({ x, y, w, h }, idx) => {
       if (w <= 2 || h <= 2) return;
       colCtx.save();
       roundedRectPath(colCtx, x, y, w, h, rad);
@@ -1140,16 +1577,130 @@
       const item = colImgs[idx];
       if (item && item.img) {
         const im = item.img;
-        const scale = Math.max(w / im.naturalWidth, h / im.naturalHeight);
-        const dw = im.naturalWidth * scale, dh = im.naturalHeight * scale;
-        colCtx.drawImage(im, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+        const rot90 = (item.rot % 180) !== 0;
+        const srcW = rot90 ? im.naturalHeight : im.naturalWidth;
+        const srcH = rot90 ? im.naturalWidth : im.naturalHeight;
+        const baseScale = item.fit === "contain" ? Math.min(w / srcW, h / srcH) : Math.max(w / srcW, h / srcH);
+        const scale = baseScale * item.zoom;
+        const dw = im.naturalWidth * scale;
+        const dh = im.naturalHeight * scale;
+        const cx = x + w / 2 + item.panX * w;
+        const cy = y + h / 2 + item.panY * h;
+        colCtx.translate(cx, cy);
+        if (item.rot) colCtx.rotate((item.rot * Math.PI) / 180);
+        if (item.flipH) colCtx.scale(-1, 1);
+        colCtx.drawImage(im, -dw / 2, -dh / 2, dw, dh);
       } else {
         colCtx.fillStyle = "rgba(255,255,255,0.05)";
         colCtx.fillRect(x, y, w, h);
       }
       colCtx.restore();
+
+      if (!forExport && idx === colSelIdx && colImgs[idx]) {
+        colCtx.save();
+        roundedRectPath(colCtx, x + 3, y + 3, w - 6, h - 6, Math.max(0, rad - 2));
+        colCtx.strokeStyle = "#5865f2";
+        colCtx.lineWidth = 6;
+        colCtx.stroke();
+        colCtx.restore();
+      }
     });
+    updateColCellPanel();
   }
+
+  // Interactive drag-to-pan & scroll-to-zoom directly on collage cells!
+  let colDrag = null;
+  function hitCollageCell(e) {
+    const r = colCanvas.getBoundingClientRect();
+    const cx = (e.clientX - r.left) * (colCanvas.width / r.width);
+    const cy = (e.clientY - r.top) * (colCanvas.height / r.height);
+    const gap = parseInt($("colGap").value, 10) * 2;
+    const rects = getCollageCellRects(colCanvas.width, colCanvas.height, gap);
+    for (let i = 0; i < rects.length; i++) {
+      const c = rects[i];
+      if (cx >= c.x && cx <= c.x + c.w && cy >= c.y && cy <= c.y + c.h) {
+        return { idx: i, cell: c };
+      }
+    }
+    return null;
+  }
+
+  colCanvas.style.cursor = "grab";
+  colCanvas.addEventListener("pointerdown", (e) => {
+    const hit = hitCollageCell(e);
+    if (!hit || !colImgs[hit.idx]) return;
+    colSelIdx = hit.idx;
+    const item = colImgs[hit.idx];
+    colDrag = {
+      idx: hit.idx,
+      cellW: hit.cell.w,
+      cellH: hit.cell.h,
+      startX: e.clientX,
+      startY: e.clientY,
+      origPanX: item.panX,
+      origPanY: item.panY,
+    };
+    colCanvas.style.cursor = "grabbing";
+    colCanvas.setPointerCapture(e.pointerId);
+    renderCollage();
+  });
+  colCanvas.addEventListener("pointermove", (e) => {
+    if (!colDrag) return;
+    const item = colImgs[colDrag.idx];
+    if (!item) return;
+    const r = colCanvas.getBoundingClientRect();
+    const scaleX = colCanvas.width / Math.max(1, r.width);
+    const scaleY = colCanvas.height / Math.max(1, r.height);
+    const dx = ((e.clientX - colDrag.startX) * scaleX) / colDrag.cellW;
+    const dy = ((e.clientY - colDrag.startY) * scaleY) / colDrag.cellH;
+    item.panX = Math.max(-1.2, Math.min(1.2, colDrag.origPanX + dx));
+    item.panY = Math.max(-1.2, Math.min(1.2, colDrag.origPanY + dy));
+    renderCollage();
+  });
+  window.addEventListener("pointerup", () => {
+    if (colDrag) { colDrag = null; colCanvas.style.cursor = "grab"; }
+  });
+  colCanvas.addEventListener("wheel", (e) => {
+    const hit = hitCollageCell(e);
+    if (!hit || !colImgs[hit.idx]) return;
+    e.preventDefault();
+    colSelIdx = hit.idx;
+    const item = colImgs[hit.idx];
+    item.zoom = Math.max(1.0, Math.min(3.0, item.zoom + (e.deltaY < 0 ? 0.1 : -0.1)));
+    renderCollage();
+  }, { passive: false });
+
+  $("colCellZoom").oninput = () => {
+    const item = colImgs[colSelIdx];
+    if (!item) return;
+    item.zoom = parseFloat($("colCellZoom").value) || 1;
+    renderCollage();
+  };
+  $("btnColCenterCell").onclick = () => {
+    const item = colImgs[colSelIdx];
+    if (!item) return;
+    item.panX = 0; item.panY = 0; item.zoom = 1; item.rot = 0; item.flipH = false;
+    renderCollage();
+  };
+  $("btnColCellFit").onclick = () => {
+    const item = colImgs[colSelIdx];
+    if (!item) return;
+    item.fit = item.fit === "contain" ? "cover" : "contain";
+    item.panX = 0; item.panY = 0;
+    renderCollage();
+  };
+  $("btnColCellRot").onclick = () => {
+    const item = colImgs[colSelIdx];
+    if (!item) return;
+    item.rot = (item.rot + 90) % 360;
+    renderCollage();
+  };
+  $("btnColCellFlip").onclick = () => {
+    const item = colImgs[colSelIdx];
+    if (!item) return;
+    item.flipH = !item.flipH;
+    renderCollage();
+  };
 
   function renderColStrip() {
     $("colStrip").innerHTML = colImgs.map((it, i) => `
@@ -1166,10 +1717,10 @@
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = () => {
-        colImgs.push({ path: p, src, img });
-        // Auto-select matching layout on first batch
-        if (colImgs.length === 3 && colLayout === "2x1") colLayout = "1+2";
-        else if (colImgs.length === 4 && (colLayout === "2x1" || colLayout === "1+2")) colLayout = "2x2";
+        colImgs.push({ path: p, src, img, panX: 0, panY: 0, zoom: 1, rot: 0, flipH: false, fit: "cover" });
+        if (colSelIdx === -1) colSelIdx = 0;
+        if (colImgs.length === 3 && colLayout === "2x1") colLayout = "3x1";
+        else if (colImgs.length === 4 && (colLayout === "2x1" || colLayout === "3x1" || colLayout === "1+2")) colLayout = "2x2";
         else if (colImgs.length >= 5 && colLayout === "2x2") colLayout = "bento";
         document.querySelectorAll("#colLayouts .chip").forEach((x) => x.classList.toggle("active", x.dataset.cl === colLayout));
         renderColStrip();
@@ -1185,17 +1736,19 @@
   };
   $("btnColAdd").onclick = pickCol;
   $("colEmpty").onclick = pickCol;
-  $("btnColClear").onclick = () => { colImgs = []; colSwapIdx = -1; renderColStrip(); renderCollage(); };
+  $("btnColClear").onclick = () => { colImgs = []; colSwapIdx = -1; colSelIdx = -1; renderColStrip(); renderCollage(); };
   $("colStrip").addEventListener("click", (e) => {
     const del = e.target.closest("[data-cdel]");
-    if (del) { colImgs.splice(Number(del.dataset.cdel), 1); colSwapIdx = -1; renderColStrip(); renderCollage(); return; }
+    if (del) { colImgs.splice(Number(del.dataset.cdel), 1); colSwapIdx = -1; colSelIdx = Math.min(colSelIdx, colImgs.length - 1); renderColStrip(); renderCollage(); return; }
     const item = e.target.closest("[data-ci]");
     if (!item) return;
     const idx = Number(item.dataset.ci);
+    colSelIdx = idx;
     if (colSwapIdx === -1) { colSwapIdx = idx; }
     else if (colSwapIdx === idx) { colSwapIdx = -1; }
-    else { [colImgs[colSwapIdx], colImgs[idx]] = [colImgs[idx], colImgs[colSwapIdx]]; colSwapIdx = -1; renderCollage(); }
+    else { [colImgs[colSwapIdx], colImgs[idx]] = [colImgs[idx], colImgs[colSwapIdx]]; colSwapIdx = -1; }
     renderColStrip();
+    renderCollage();
   });
   $("colLayouts").addEventListener("click", (e) => {
     const b = e.target.closest("[data-cl]");
@@ -1218,13 +1771,19 @@
     b.classList.add("active"); colBg = b.dataset.bg; renderCollage();
   });
   $("btnColCopy").onclick = async () => {
-    await invoke("copy_canvas_image", { dataB64: colCanvas.toDataURL("image/png") });
+    renderCollage(true);
+    const dataB64 = colCanvas.toDataURL("image/png");
+    renderCollage(false);
+    await invoke("copy_canvas_image", { dataB64 });
     toast("Collage copied to clipboard");
   };
   $("btnColSave").onclick = async () => {
     const ext = $("colFmt").value;
+    renderCollage(true);
+    const dataB64 = exportCanvasDataUrl(colCanvas, ext);
+    renderCollage(false);
     const res = await invoke("save_canvas_image", {
-      dataB64: exportCanvasDataUrl(colCanvas, ext),
+      dataB64,
       stem: "Collage",
       ext,
       copyClipboard: false,
@@ -1348,8 +1907,8 @@
       if (e.code === "Space") { e.preventDefault(); $("btnTrimPlay").click(); }
       else if (e.key === "i" || e.key === "I") $("btnTrimSetIn").click();
       else if (e.key === "o" || e.key === "O") $("btnTrimSetOut").click();
-      else if (e.key === "ArrowLeft") { trimVid.currentTime = Math.max(0, trimVid.currentTime - 0.1); }
-      else if (e.key === "ArrowRight") { trimVid.currentTime = Math.min(trimVid.duration || 0, trimVid.currentTime + 0.1); }
+      else if (e.key === "ArrowLeft") $("btnTrimPrevF").click();
+      else if (e.key === "ArrowRight") $("btnTrimNextF").click();
     } else if (activeTool === "photo") {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); $("btnPhUndo").click(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); $("btnPhRedo").click(); }

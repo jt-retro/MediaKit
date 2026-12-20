@@ -312,8 +312,17 @@ input[type="range"] { width: 100%; accent-color: var(--brand); cursor: pointer; 
   flex-shrink: 0;
 }
 .timeline-bar.show { display: flex; }
+.tl-ruler {
+  position: relative; height: 16px;
+  font-family: var(--mono); font-size: 10px; color: var(--text-2);
+  user-select: none; margin-bottom: -4px;
+}
+.tl-tick {
+  position: absolute; top: 0; transform: translateX(-50%);
+  white-space: nowrap; pointer-events: none;
+}
 .tl-track {
-  position: relative; height: 34px;
+  position: relative; height: 36px;
   background: var(--bg-0); border: 1px solid var(--border-dim);
   border-radius: 8px; cursor: pointer; overflow: visible;
 }
@@ -325,8 +334,14 @@ input[type="range"] { width: 100%; accent-color: var(--brand); cursor: pointer; 
   pointer-events: none;
 }
 .tl-playhead {
-  position: absolute; top: -3px; bottom: -3px; width: 2px;
+  position: absolute; top: -4px; bottom: -4px; width: 2px;
   background: #fff; pointer-events: none; z-index: 4;
+  will-change: left;
+}
+.tl-playhead::before {
+  content: ""; position: absolute; top: -3px; left: -4px;
+  width: 10px; height: 6px; background: #fff;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 .tl-handle {
   position: absolute; top: -2px; bottom: -2px; width: 12px;
@@ -337,6 +352,8 @@ input[type="range"] { width: 100%; accent-color: var(--brand); cursor: pointer; 
 .tl-handle::after { content: ""; width: 2px; height: 14px; background: rgba(255,255,255,0.85); border-radius: 2px; }
 .tl-handle.in { transform: translateX(-50%); }
 .tl-handle.out { transform: translateX(-50%); }
+.time-in { width: 78px !important; padding: 4px 6px !important; font-size: 11.5px !important; text-align: center; }
+.color-pick { width: 28px; height: 26px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: transparent; cursor: pointer; }
 
 /* AUDIO WAVEFORM */
 .wave-wrap {
