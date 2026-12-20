@@ -373,16 +373,17 @@ input[type="range"] { width: 100%; accent-color: var(--brand); cursor: pointer; 
 /* PHOTO EDITOR & COLLAGE CANVAS */
 .photo-scroll-stage {
   overflow: auto !important;
-  align-items: center;
-  justify-content: center;
+  align-items: flex-start !important;
+  justify-content: flex-start !important;
 }
 .canvas-stage {
   position: relative; display: none;
   align-items: center; justify-content: center;
   max-width: 100%; max-height: 100%;
+  margin: auto;
 }
 .canvas-stage.show { display: inline-flex; }
-.canvas-stage.zoomed { max-width: none; max-height: none; margin: auto; }
+.canvas-stage.zoomed { max-width: none; max-height: none; margin: auto; flex-shrink: 0; }
 .canvas-stage canvas {
   max-width: 100%; max-height: calc(100vh - 140px);
   border-radius: 6px;
