@@ -2,7 +2,7 @@
 
 A fast, compact, all-in-one local media studio for Windows built with **Rust + Tauri v2** — zero cloud uploads, zero watermarks, zero subscriptions.
 
-![MediaKit Demo](Demo.gif)
+<img src="Demo.gif" alt="MediaKit Demo" width="100%" />
 
 ## Tools Included
 
