@@ -31,7 +31,7 @@
         </button>
         <button class="nav-btn" data-tool="discord">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
-          Discord Fit
+          Compress
         </button>
         <button class="nav-btn" data-tool="audio">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
@@ -105,7 +105,7 @@
               <button class="btn btn-sm" id="btnTrimGrab" style="display:none" title="Save & copy current frame as PNG">Grab Frame</button>
               <button class="btn btn-sm" id="btnTrimEditFrame" style="display:none" title="Open current frame in Photo Editor">Edit Frame</button>
               <button class="btn btn-sm" id="btnTrimToGif" style="display:none">To GIF</button>
-              <button class="btn btn-sm" id="btnTrimToDiscord" style="display:none">To Discord</button>
+              <button class="btn btn-sm" id="btnTrimToDiscord" style="display:none">Compress</button>
               <button class="btn btn-sm" id="btnTrimOpen">Open Video</button>
             </div>
           </div>
@@ -118,7 +118,7 @@
             </div>
 
             <div class="media-stage-wrap" id="trimStageWrap">
-              <video id="trimVideo" preload="metadata"></video>
+              <video id="trimVideo" crossorigin="anonymous" preload="metadata"></video>
               <div class="crop-overlay" id="trimCropOverlay">
                 <div class="crop-box" id="trimCropBox">
                   <div class="crop-handle nw" data-h="nw"></div>
@@ -395,7 +395,7 @@
         <div class="stage-col">
           <div class="stage-head">
             <div class="stage-title">
-              Discord Fit — Target Size Compressor
+              Compress — Target File Size
               <span class="meta-chip" id="dcMeta" style="display:none"></span>
             </div>
             <button class="btn btn-sm" id="btnDcOpen">Open Video</button>
@@ -403,7 +403,7 @@
 
           <div class="stage-body">
             <div class="drop-empty" id="dcEmpty">
-              <h3>Drop any video to fit Discord</h3>
+              <h3>Drop a video to compress</h3>
               <p>MP4, MKV, MOV, WebM — fits your target file size</p>
               <button class="btn btn-primary">Choose Video</button>
             </div>
@@ -693,6 +693,11 @@
               <span class="meta-chip" id="phMeta" style="display:none"></span>
             </div>
             <div class="row">
+              <div class="row" id="phZoomControls" style="display:none;gap:4px">
+                <button class="btn btn-sm" id="btnPhZoomOut" style="padding:5px 8px" title="Zoom out">−</button>
+                <button class="btn btn-sm mono" id="btnPhZoomFit" style="min-width:52px" title="Reset zoom to Fit">Fit</button>
+                <button class="btn btn-sm" id="btnPhZoomIn" style="padding:5px 8px" title="Zoom in">+</button>
+              </div>
               <button class="btn btn-sm" id="btnPhCompare" disabled title="Hold to view original">Compare</button>
               <button class="btn btn-sm" id="btnPhUndo" disabled>Undo</button>
               <button class="btn btn-sm" id="btnPhRedo" disabled>Redo</button>
@@ -701,7 +706,7 @@
             </div>
           </div>
 
-          <div class="stage-body">
+          <div class="stage-body photo-scroll-stage" id="phStageBody">
             <div class="drop-empty" id="phEmpty">
               <h3>Drop an image or press Ctrl+V</h3>
               <p>PNG, JPG, WebP, BMP — paste screenshots directly from clipboard</p>

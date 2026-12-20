@@ -487,34 +487,43 @@
   };
   function captureCurrentVideoFrameCanvas() {
     const w = trimVid.videoWidth || 0, h = trimVid.videoHeight || 0;
-    if (!w || !h) return null;
+    if (!w || !h) { toast("Video frame not loaded yet"); return null; }
     const c = document.createElement("canvas");
     c.width = w; c.height = h;
     c.getContext("2d").drawImage(trimVid, 0, 0, w, h);
     return c;
   }
   $("btnTrimGrab").onclick = async () => {
-    const c = captureCurrentVideoFrameCanvas();
-    if (!c) return;
-    const res = await invoke("save_canvas_image", {
-      dataB64: c.toDataURL("image/png"),
-      stem: fileStemOf(trimPath) + "_frame",
-      ext: "png",
-      copyClipboard: true,
-    });
-    showResult(res);
-    toast("Frame saved & copied to clipboard");
+    try {
+      const c = captureCurrentVideoFrameCanvas();
+      if (!c) return;
+      const res = await invoke("save_canvas_image", {
+        dataB64: c.toDataURL("image/png"),
+        stem: fileStemOf(trimPath) + "_frame",
+        ext: "png",
+        copyClipboard: true,
+      });
+      showResult(res);
+      toast("Frame saved & copied to clipboard");
+    } catch (e) {
+      toast("Frame grab error: " + e);
+    }
   };
   $("btnTrimEditFrame").onclick = () => {
-    const c = captureCurrentVideoFrameCanvas();
-    if (!c) return;
-    const img = new Image();
-    img.onload = () => {
-      switchTool("photo");
-      loadPhotoFromImage(img, fileStemOf(trimPath) + "_frame.png");
-      toast("Frame opened in Photo Editor");
-    };
-    img.src = c.toDataURL("image/png");
+    try {
+      const c = captureCurrentVideoFrameCanvas();
+      if (!c) return;
+      const dataUrl = c.toDataURL("image/png");
+      const img = new Image();
+      img.onload = () => {
+        switchTool("photo");
+        loadPhotoFromImage(img, fileStemOf(trimPath) + "_frame.png");
+        toast("Frame opened in Photo Editor");
+      };
+      img.src = dataUrl;
+    } catch (e) {
+      toast("Edit frame error: " + e);
+    }
   };
   $("btnTrimToGif").onclick = () => {
     if (!trimPath) return;
@@ -1062,7 +1071,7 @@
   const phCanvas = $("phCanvas");
   const phCtx = phCanvas.getContext("2d", { willReadFrequently: true });
   let phBaseCanvas = null, phName = "Photo", phHistory = [], phRedo = [];
-  let phActiveTab = "adjust", phCompareOrig = false;
+  let phActiveTab = "adjust", phCompareOrig = false, phZoom = 0; // 0 = Fit, >0 = explicit scale (0.25..6.0)
   let phFx = { gray: false, sepia: false, invert: false };
   let phDrawTool = "none", phDrawColor = "#ef4444", phDrawing = false, phStart = null, phSnap = null;
 
@@ -1315,7 +1324,47 @@
     $("phMeta").textContent = `${w} × ${h} px`;
     $("phResW").value = w;
     $("phResH").value = h;
+    if (phZoom > 0) {
+      phCanvas.style.width = Math.round(w * phZoom) + "px";
+      phCanvas.style.height = Math.round(h * phZoom) + "px";
+    }
   }
+
+  function applyPhotoZoom() {
+    const stage = $("phCanvasStage");
+    if (!phBaseCanvas) return;
+    if (phZoom <= 0) {
+      stage.classList.remove("zoomed");
+      phCanvas.style.width = "";
+      phCanvas.style.height = "";
+      $("btnPhZoomFit").textContent = "Fit";
+    } else {
+      stage.classList.add("zoomed");
+      phCanvas.style.width = Math.round(phBaseCanvas.width * phZoom) + "px";
+      phCanvas.style.height = Math.round(phBaseCanvas.height * phZoom) + "px";
+      $("btnPhZoomFit").textContent = Math.round(phZoom * 100) + "%";
+    }
+    if (phActiveTab === "crop") phCrop.render();
+  }
+
+  function stepPhotoZoom(delta) {
+    if (!phBaseCanvas) return;
+    if (phZoom <= 0) {
+      const r = phCanvas.getBoundingClientRect();
+      phZoom = r.width > 0 ? (r.width / phBaseCanvas.width) : 1;
+    }
+    phZoom = Math.max(0.2, Math.min(6.0, phZoom * (delta > 0 ? 1.2 : 1 / 1.2)));
+    applyPhotoZoom();
+  }
+
+  $("btnPhZoomIn").onclick = () => stepPhotoZoom(1);
+  $("btnPhZoomOut").onclick = () => stepPhotoZoom(-1);
+  $("btnPhZoomFit").onclick = () => { phZoom = 0; applyPhotoZoom(); };
+  $("phStageBody").addEventListener("wheel", (e) => {
+    if (!phBaseCanvas) return;
+    e.preventDefault();
+    stepPhotoZoom(e.deltaY < 0 ? 1 : -1);
+  }, { passive: false });
 
   function loadPhotoFromImage(img, name = "Photo") {
     phName = fileStemOf(name);
@@ -1324,15 +1373,18 @@
     phBaseCanvas.height = img.naturalHeight || img.height;
     phBaseCanvas.getContext("2d").drawImage(img, 0, 0);
     phHistory = []; phRedo = [];
+    phZoom = 0;
     resetPhotoSliders(false);
     pushPhHistory();
     $("phEmpty").style.display = "none";
     $("phCanvasStage").classList.add("show");
+    $("phZoomControls").style.display = "flex";
     $("btnPhCopy").disabled = false;
     $("btnPhSave").disabled = false;
     $("btnPhReset").disabled = false;
     $("btnPhCompare").disabled = false;
     renderPhoto();
+    applyPhotoZoom();
   }
 
   function loadPhotoPath(path) {

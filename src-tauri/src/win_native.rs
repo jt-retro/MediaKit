@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::io::Cursor;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -54,11 +55,12 @@ pub fn reveal_in_explorer(path: &Path) -> bool {
     if !path.exists() {
         return false;
     }
+    let clean = path.to_string_lossy().replace('/', "\\");
     let mut cmd = Command::new("explorer.exe");
     if path.is_file() {
-        cmd.arg(format!("/select,{}", path.to_string_lossy()));
+        cmd.raw_arg(format!("/select,\"{clean}\""));
     } else {
-        cmd.arg(path.as_os_str());
+        cmd.raw_arg(format!("\"{clean}\""));
     }
     cmd.spawn().is_ok()
 }
