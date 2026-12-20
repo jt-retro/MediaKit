@@ -1071,7 +1071,8 @@
   const phCanvas = $("phCanvas");
   const phCtx = phCanvas.getContext("2d", { willReadFrequently: true });
   let phBaseCanvas = null, phName = "Photo", phHistory = [], phRedo = [];
-  let phActiveTab = "adjust", phCompareOrig = false, phZoom = 0; // 0 = Fit, >0 = explicit scale (0.25..6.0)
+  let phActiveTab = "adjust", phCompareOrig = false, phZoom = 0; // 0 = Fit, >0 = explicit scale (0.2..6.0)
+  let phSpaceHeld = false, phPan = null;
   let phFx = { gray: false, sepia: false, invert: false };
   let phDrawTool = "none", phDrawColor = "#ef4444", phDrawing = false, phStart = null, phSnap = null;
 
@@ -1366,6 +1367,42 @@
     stepPhotoZoom(e.deltaY < 0 ? 1 : -1);
   }, { passive: false });
 
+  function updatePhotoCursor() {
+    if (!phBaseCanvas) return;
+    const canLeftPan = phZoom > 0 && (phSpaceHeld || phActiveTab === "adjust" || phActiveTab === "indexed" || (phActiveTab === "draw" && phDrawTool === "none"));
+    if (phPan) phCanvas.style.cursor = "grabbing";
+    else if (phSpaceHeld || canLeftPan) phCanvas.style.cursor = "grab";
+    else if (phActiveTab === "draw" && phDrawTool !== "none") phCanvas.style.cursor = "crosshair";
+    else phCanvas.style.cursor = "default";
+  }
+
+  // Pan zoomed photo: Middle-mouse drag (any tool), Space + drag (any tool), or Left-drag when Pointer / Adjust / Indexed is active
+  $("phStageBody").addEventListener("pointerdown", (e) => {
+    if (!phBaseCanvas) return;
+    const isMiddle = e.button === 1;
+    const isLeftPan = e.button === 0 && (phSpaceHeld || (phZoom > 0 && (phActiveTab === "adjust" || phActiveTab === "indexed" || (phActiveTab === "draw" && phDrawTool === "none"))));
+    if (!isMiddle && !isLeftPan) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const box = $("phStageBody");
+    phPan = { x: e.clientX, y: e.clientY, sl: box.scrollLeft, st: box.scrollTop };
+    box.setPointerCapture(e.pointerId);
+    updatePhotoCursor();
+  }, true);
+
+  window.addEventListener("pointermove", (e) => {
+    if (!phPan) return;
+    const box = $("phStageBody");
+    box.scrollLeft = phPan.sl - (e.clientX - phPan.x);
+    box.scrollTop = phPan.st - (e.clientY - phPan.y);
+  });
+  window.addEventListener("pointerup", () => {
+    if (phPan) { phPan = null; updatePhotoCursor(); }
+  });
+  window.addEventListener("keyup", (e) => {
+    if (e.code === "Space" && phSpaceHeld) { phSpaceHeld = false; updatePhotoCursor(); }
+  });
+
   function loadPhotoFromImage(img, name = "Photo") {
     phName = fileStemOf(name);
     phBaseCanvas = document.createElement("canvas");
@@ -1461,6 +1498,7 @@
     $("phCropOverlay").classList.toggle("show", phActiveTab === "crop" && !!phBaseCanvas);
     if (phActiveTab === "crop") phCrop.render();
     renderPhoto();
+    updatePhotoCursor();
   });
 
   [["sBright", "vBright", "%"], ["sCont", "vCont", "%"], ["sSat", "vSat", "%"], ["sHue", "vHue", "°"], ["sWarm", "vWarm", ""], ["sSharp", "vSharp", "%"], ["sBlur", "vBlur", " px"], ["sVig", "vVig", "%"]].forEach(([sid, vid, unit]) => {
@@ -1568,7 +1606,7 @@
     phDrawTool = b.dataset.dt;
     $("phTextRow").style.display = phDrawTool === "text" ? "flex" : "none";
     $("phWandRow").style.display = phDrawTool === "wand" ? "flex" : "none";
-    phCanvas.style.cursor = phDrawTool === "none" ? "default" : "crosshair";
+    updatePhotoCursor();
   });
   $("sWandTol").oninput = () => $("vWandTol").textContent = $("sWandTol").value;
   $("phColors").addEventListener("click", (e) => {
@@ -2225,7 +2263,8 @@
       else if (e.key === "ArrowLeft") $("btnTrimPrevF").click();
       else if (e.key === "ArrowRight") $("btnTrimNextF").click();
     } else if (activeTool === "photo") {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); $("btnPhUndo").click(); }
+      if (e.code === "Space" && !phSpaceHeld) { e.preventDefault(); phSpaceHeld = true; updatePhotoCursor(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); $("btnPhUndo").click(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); $("btnPhRedo").click(); }
     }
   });
